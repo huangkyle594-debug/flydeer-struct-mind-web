@@ -46,3 +46,8 @@ Thumbs.db
 .temp/
 .tmp/
 git-push.sh
+
+# Agent skills (local)
+.cursor/
+skills-lock.json
+.agents/
