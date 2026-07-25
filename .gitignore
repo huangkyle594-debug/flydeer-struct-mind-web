@@ -45,3 +45,4 @@ Thumbs.db
 .cache/
 .temp/
 .tmp/
+git-push.sh
