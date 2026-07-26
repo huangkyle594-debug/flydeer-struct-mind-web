@@ -1,0 +1,74 @@
+@import 'tailwindcss';
+@import '@xyflow/react/dist/style.css';
+
+/* 视觉基调：水边夜色 + 鹭羽青（见 doc-plan/02-ui-design.md 第 5 节） */
+@theme {
+  --font-display: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* 底色分层：画布最深 → 顶栏/侧栏 → 卡片/弹窗 → hover 浮层 */
+  --color-surface-0: #0b1014;
+  --color-surface-1: #11181e;
+  --color-surface-2: #182027;
+  --color-surface-3: #1f2a33;
+
+  --color-line: #233039;
+  --color-line-strong: #2f3f4a;
+
+  --color-fg: #e6edf3;
+  --color-fg-mute: #8b98a5;
+  --color-fg-faint: #5c6873;
+
+  /* 鹭羽青 */
+  --color-accent: #22d3ee;
+  --color-accent-deep: #0891b2;
+  --color-accent-hover: #06b6d4;
+
+  --color-danger: #f87171;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-surface-0 text-fg antialiased;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    sans-serif;
+}
+
+::placeholder {
+  @apply text-fg-faint;
+}
+
+/* React Flow 深色画布：连线与手柄贴合调色板 */
+.react-flow {
+  --xy-background-color: var(--color-surface-0);
+  --xy-edge-stroke: #3a4c59;
+  --xy-edge-stroke-selected: var(--color-accent);
+  --xy-handle-background-color: #465866;
+  --xy-handle-border-color: var(--color-surface-0);
+  --xy-attribution-background-color: transparent;
+}
+
+/* 节点选中态：青色描边 + 光晕 */
+.react-flow__node.selected .sm-node-card {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgb(34 211 238 / 0.16);
+}
+
+.react-flow__attribution {
+  @apply opacity-40;
+}

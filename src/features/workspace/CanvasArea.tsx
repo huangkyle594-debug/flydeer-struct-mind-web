@@ -1,0 +1,107 @@
+import { useCallback } from 'react';
+import {
+  ReactFlow,
+  Background,
+  BackgroundVariant,
+  Controls,
+  MiniMap,
+  useReactFlow,
+  type NodeMouseHandler,
+  type XYPosition,
+} from '@xyflow/react';
+import type { MindNode } from '../../types';
+import { nodeTypes } from '../../flow/nodeTypes';
+import { useWorkspaceStore } from '../../stores/workspaceStore';
+import { NODE_DRAG_MIME } from './NodePalette';
+
+interface CanvasAreaProps {
+  onRequestGraphNode: (position: XYPosition) => void;
+}
+
+export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
+  const graphs = useWorkspaceStore((s) => s.graphs);
+  const activeGraphId = useWorkspaceStore((s) => s.activeGraphId);
+  const mode = useWorkspaceStore((s) => s.mode);
+  const onNodesChange = useWorkspaceStore((s) => s.onNodesChange);
+  const onEdgesChange = useWorkspaceStore((s) => s.onEdgesChange);
+  const onConnect = useWorkspaceStore((s) => s.onConnect);
+  const addNode = useWorkspaceStore((s) => s.addNode);
+  const selectNode = useWorkspaceStore((s) => s.selectNode);
+  const openGraph = useWorkspaceStore((s) => s.openGraph);
+  const setViewport = useWorkspaceStore((s) => s.setViewport);
+
+  const { screenToFlowPosition } = useReactFlow();
+
+  const graph = activeGraphId ? graphs[activeGraphId] : null;
+  const editable = mode === 'edit';
+
+  const onNodeClick = useCallback<NodeMouseHandler<MindNode>>(
+    (_, node) => selectNode(node.id),
+    [selectNode],
+  );
+
+  /** 双击图节点跳转进入子图（浏览/编辑模式均可） */
+  const onNodeDoubleClick = useCallback<NodeMouseHandler<MindNode>>(
+    (_, node) => {
+      if (node.type === 'graph' && node.data.graphId) openGraph(node.data.graphId);
+    },
+    [openGraph],
+  );
+
+  const onDrop = useCallback(
+    (e: React.DragEvent) => {
+      const type = e.dataTransfer.getData(NODE_DRAG_MIME);
+      if (!type) return;
+      e.preventDefault();
+      const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      if (type === 'graph') onRequestGraphNode(position);
+      else addNode('basic', position);
+    },
+    [screenToFlowPosition, addNode, onRequestGraphNode],
+  );
+
+  if (!graph) {
+    return (
+      <div className="flex flex-1 items-center justify-center text-sm text-fg-faint">
+        没有打开的图
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-w-0 flex-1">
+      <ReactFlow<MindNode>
+        key={graph.id}
+        colorMode="dark"
+        nodes={graph.nodes}
+        edges={graph.edges}
+        nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        onNodeClick={onNodeClick}
+        onNodeDoubleClick={onNodeDoubleClick}
+        onPaneClick={() => selectNode(null)}
+        onDrop={onDrop}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+        }}
+        onMoveEnd={(_, viewport) => setViewport(viewport)}
+        defaultViewport={graph.viewport}
+        fitView={!graph.viewport}
+        fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
+        nodesDraggable={editable}
+        nodesConnectable={editable}
+        deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
+        minZoom={0.1}
+        maxZoom={2.5}
+        proOptions={{ hideAttribution: false }}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#233039" />
+        <Controls showInteractive={false} />
+        <MiniMap pannable zoomable className="hidden! sm:block!" />
+      </ReactFlow>
+    </div>
+  );
+}
