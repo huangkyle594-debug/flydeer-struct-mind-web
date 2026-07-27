@@ -208,7 +208,7 @@ export default function HomePage() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') setFilters((f) => ({ ...f, keyword: keywordInput }));
               }}
-              placeholder="支持搜索标题/描述/作者，回车搜索"
+              placeholder="支持搜索标题/描述/作者，回车确认"
               className="w-full max-w-md rounded-md border border-line-strong bg-surface-0 px-3 py-1.5 text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
             />
           </div>
