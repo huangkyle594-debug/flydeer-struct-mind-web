@@ -84,7 +84,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     graphs: {},
     openGraphIds: [],
     activeGraphId: null,
-    mode: 'edit',
+    mode: 'browse',
     selectedNodeId: null,
     loading: true,
 
@@ -119,7 +119,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         openGraphIds: [],
         activeGraphId: null,
         selectedNodeId: null,
-        mode: 'edit',
+        mode: 'browse',
         loading: true,
       }),
 

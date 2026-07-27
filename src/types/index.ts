@@ -21,15 +21,34 @@ export type MindEdge = Edge;
 
 export type MindNodeType = NonNullable<MindNode['type']>;
 
+/** 用户（mock 登录体系） */
+export interface User {
+  id: string;
+  name: string;
+}
+
+/** 图集状态：自动流转 草稿 → (发布) 待审核 → (后端审核) 已发布 */
+export type AtlasStatus = 'draft' | 'pending' | 'published';
+
 /** 图集：思维导图的集合，关联关系的边界，独立工作区 */
 export interface Atlas {
   id: string;
   name: string;
   description: string;
+  /** 作者由后端鉴权解析（mock：登录态写入） */
+  authorId: string;
+  authorName: string;
+  status: AtlasStatus;
+  tags: string[];
   graphIds: string[];
   rootGraphId: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/** 首页列表项：后端返回是否有编辑权限 */
+export interface AtlasListEntry extends Atlas {
+  editable: boolean;
 }
 
 /** 单张图 */

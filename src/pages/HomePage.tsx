@@ -1,55 +1,119 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useAtlasStore } from '../stores/atlasStore';
-import { storage } from '../services/storage';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import logoUrl from '../assets/logo.png';
+import type { AtlasListEntry, Graph } from '../types';
+import { useAuthStore } from '../stores/authStore';
 import {
-  exportAtlasFile,
-  isAtlasFile,
-  readJsonFile,
-  remapAtlasImport,
-} from '../services/importExport';
-import AtlasCard from '../features/atlas/AtlasCard';
+  createAtlas,
+  fetchAtlasPage,
+  fetchTags,
+  importAtlas,
+  removeAtlas,
+  submitForReview,
+  updateAtlasInfo,
+} from '../services/mockApi';
+import { storage } from '../services/storage';
+import { exportAtlasFile, isAtlasFile, readJsonFile } from '../services/importExport';
+import AtlasListItem from '../features/atlas/AtlasListItem';
 import AtlasFormModal from '../features/atlas/AtlasFormModal';
-import type { Atlas, Graph } from '../types';
+import UserMenu from '../features/auth/UserMenu';
+
+interface Filters {
+  keyword: string;
+  editableOnly: boolean;
+  tags: string[];
+}
 
 export default function HomePage() {
   const navigate = useNavigate();
-  const { atlases, graphMetas, loaded, load, createAtlas, updateAtlas, deleteAtlas, addImportedAtlas } =
-    useAtlasStore();
-  const [keyword, setKeyword] = useState('');
+  const user = useAuthStore((s) => s.user);
+  const openLogin = useAuthStore((s) => s.openLogin);
+
+  const [keywordInput, setKeywordInput] = useState('');
+  const [filters, setFilters] = useState<Filters>({ keyword: '', editableOnly: false, tags: [] });
+  const [allTags, setAllTags] = useState<string[]>([]);
+
+  const [items, setItems] = useState<AtlasListEntry[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [loading, setLoading] = useState(false);
+
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<Atlas | null>(null);
+  const [editingInfo, setEditingInfo] = useState<AtlasListEntry | null>(null);
+  const [toast, setToast] = useState('');
   const [importError, setImportError] = useState('');
+
   const fileRef = useRef<HTMLInputElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const requestSeq = useRef(0);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function showToast(message: string) {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 3000);
+  }
+
+  const loadPage = useCallback(
+    async (targetPage: number, f: Filters) => {
+      const seq = ++requestSeq.current;
+      setLoading(true);
+      const res = await fetchAtlasPage({ ...f, page: targetPage });
+      if (seq !== requestSeq.current) return;
+      setItems((prev) => (targetPage === 1 ? res.items : [...prev, ...res.items]));
+      setPage(targetPage);
+      setHasMore(res.hasMore);
+      setLoading(false);
+    },
+    [],
+  );
+
+  // 筛选条件或登录态变化 → 回到第一页重新请求
+  useEffect(() => {
+    void loadPage(1, filters);
+  }, [filters, user?.id, loadPage]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void fetchTags().then(setAllTags);
+  }, []);
 
-  const kw = keyword.trim().toLowerCase();
+  // 退出登录后"可编辑"筛选失效，自动复位
+  useEffect(() => {
+    if (!user) setFilters((f) => (f.editableOnly ? { ...f, editableOnly: false } : f));
+  }, [user]);
 
-  const filteredAtlases = useMemo(() => {
-    if (!kw) return atlases;
-    return atlases.filter(
-      (a) => a.name.toLowerCase().includes(kw) || a.description.toLowerCase().includes(kw),
+  // 无限滚动：哨兵进入视口且还有下一页时加载
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && hasMore && !loading) {
+          void loadPage(page + 1, filters);
+        }
+      },
+      { rootMargin: '240px' },
     );
-  }, [atlases, kw]);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [page, hasMore, loading, filters, loadPage]);
 
-  /** 搜索命中的图（跨图集），点击直达工作区并打开该图 */
-  const matchedGraphs = useMemo(() => {
-    if (!kw) return [];
-    return atlases.flatMap((atlas) =>
-      (graphMetas[atlas.id] ?? [])
-        .filter((g) => g.name.toLowerCase().includes(kw))
-        .map((g) => ({ graph: g, atlas })),
-    );
-  }, [atlases, graphMetas, kw]);
+  function ensureLogin(): boolean {
+    if (user) return true;
+    openLogin();
+    return false;
+  }
 
-  async function handleExport(atlas: Atlas) {
-    const graphs = (
-      await Promise.all(atlas.graphIds.map((id) => storage.getGraph(id)))
-    ).filter((g): g is Graph => g !== null);
-    exportAtlasFile(atlas, graphs);
+  function toggleTag(tag: string) {
+    setFilters((f) => ({
+      ...f,
+      tags: f.tags.includes(tag) ? f.tags.filter((t) => t !== tag) : [...f.tags, tag],
+    }));
+  }
+
+  function setEditableOnly(value: boolean) {
+    if (value && !ensureLogin()) return;
+    setFilters((f) => ({ ...f, editableOnly: value }));
   }
 
   async function handleImportFile(file: File) {
@@ -60,47 +124,62 @@ export default function HomePage() {
         setImportError('文件格式不正确，请选择导出的图集 JSON（struct-mind/atlas）。');
         return;
       }
-      const { atlas, graphs } = remapAtlasImport(data);
-      await addImportedAtlas(atlas, graphs);
+      await importAtlas(data);
+      showToast('导入成功，已作为你的草稿保存');
+      void loadPage(1, filters);
     } catch {
       setImportError('无法解析该文件，请确认是有效的 JSON。');
     }
   }
 
+  async function handleExport(item: AtlasListEntry) {
+    const graphs = (
+      await Promise.all(item.graphIds.map((id) => storage.getGraph(id)))
+    ).filter((g): g is Graph => g !== null);
+    exportAtlasFile(item, graphs);
+  }
+
+  async function handlePublish(item: AtlasListEntry) {
+    await submitForReview(item.id);
+    showToast('已提交审核，审核通过后将对所有人可见');
+    void loadPage(1, filters);
+  }
+
+  async function handleDelete(item: AtlasListEntry) {
+    if (!window.confirm(`删除图集「${item.name}」及其全部 ${item.graphIds.length} 张图？此操作不可恢复。`)) {
+      return;
+    }
+    await removeAtlas(item.id);
+    void loadPage(1, filters);
+  }
+
+  const filterLabel = 'w-12 shrink-0 text-sm text-fg-mute';
+
   return (
     <div className="min-h-full">
       <header className="border-b border-line bg-surface-1">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-4 px-6 py-4">
-          <h1 className="font-display text-lg font-bold tracking-tight text-fg">
-            飞天小鹭
-            <span className="ml-2 font-mono text-xs font-normal text-accent">/struct-mind</span>
-          </h1>
-          <div className="ml-auto w-full max-w-xs">
-            <input
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜索图集或图…"
-              aria-label="搜索图集或图"
-              className="w-full rounded-md border border-line-strong bg-surface-0 px-3 py-1.5 text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
-            />
+        <div className="mx-auto flex max-w-5xl items-center gap-3 px-6 py-3">
+          <img src={logoUrl} alt="飞天小鹭" className="size-9 shrink-0" />
+          <h1 className="font-display text-lg font-bold tracking-tight text-fg">结构导图</h1>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              onClick={() => {
+                if (ensureLogin()) setCreating(true);
+              }}
+              className="rounded-md bg-accent-deep px-3.5 py-2 text-sm font-medium text-white hover:bg-accent-hover"
+            >
+              新建图集
+            </button>
+            <button
+              onClick={() => {
+                if (ensureLogin()) fileRef.current?.click();
+              }}
+              className="rounded-md border border-line-strong bg-surface-2 px-3.5 py-2 text-sm text-fg-mute hover:bg-surface-3 hover:text-fg"
+            >
+              导入图集
+            </button>
+            <UserMenu />
           </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-5xl px-6 py-8">
-        <div className="mb-6 flex items-center gap-2">
-          <button
-            onClick={() => setCreating(true)}
-            className="rounded-md bg-accent-deep px-3.5 py-2 text-sm font-medium text-white hover:bg-accent-hover"
-          >
-            + 新建图集
-          </button>
-          <button
-            onClick={() => fileRef.current?.click()}
-            className="rounded-md border border-line-strong bg-surface-2 px-3.5 py-2 text-sm text-fg-mute hover:bg-surface-3 hover:text-fg"
-          >
-            导入图集
-          </button>
           <input
             ref={fileRef}
             type="file"
@@ -113,6 +192,74 @@ export default function HomePage() {
             }}
           />
         </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-6 py-6">
+        {/* 筛选区：关键词回车、切换可编辑、点选标签 任一变化即重新搜索 */}
+        <section className="mb-6 space-y-3 rounded-xl border border-line bg-surface-1 p-4">
+          <div className="flex items-center gap-3">
+            <label htmlFor="home-keyword" className={filterLabel}>
+              关键词
+            </label>
+            <input
+              id="home-keyword"
+              value={keywordInput}
+              onChange={(e) => setKeywordInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') setFilters((f) => ({ ...f, keyword: keywordInput }));
+              }}
+              placeholder="支持搜索标题/描述/作者，回车搜索"
+              className="w-full max-w-md rounded-md border border-line-strong bg-surface-0 px-3 py-1.5 text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+            />
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className={filterLabel}>可编辑</span>
+            <div role="radiogroup" aria-label="仅看可编辑" className="flex rounded-lg border border-line bg-surface-0 p-0.5">
+              {[
+                { value: true, label: '是' },
+                { value: false, label: '否' },
+              ].map((opt) => (
+                <button
+                  key={opt.label}
+                  role="radio"
+                  aria-checked={filters.editableOnly === opt.value}
+                  onClick={() => setEditableOnly(opt.value)}
+                  className={`rounded-md px-3.5 py-0.5 text-sm transition-colors ${
+                    filters.editableOnly === opt.value
+                      ? 'bg-surface-3 font-medium text-accent'
+                      : 'text-fg-mute hover:text-fg'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-start gap-3">
+            <span className={`${filterLabel} pt-0.5`}>标签</span>
+            <div className="flex flex-wrap gap-1.5">
+              {allTags.map((tag) => {
+                const active = filters.tags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    onClick={() => toggleTag(tag)}
+                    aria-pressed={active}
+                    className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                      active
+                        ? 'border-accent/40 bg-accent/15 text-accent'
+                        : 'border-line-strong bg-surface-2 text-fg-mute hover:text-fg'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
 
         {importError && (
           <p className="mb-4 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
@@ -120,56 +267,35 @@ export default function HomePage() {
           </p>
         )}
 
-        {kw && matchedGraphs.length > 0 && (
-          <section className="mb-8">
-            <h2 className="mb-2 font-mono text-xs uppercase tracking-wider text-fg-faint">
-              匹配的图
-            </h2>
-            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface-2">
-              {matchedGraphs.map(({ graph, atlas }) => (
-                <li key={graph.id}>
-                  <Link
-                    to={`/atlas/${atlas.id}?graph=${graph.id}`}
-                    className="flex items-center gap-2 px-4 py-2.5 text-sm hover:bg-surface-3"
-                  >
-                    <span className="font-medium text-fg">{graph.name}</span>
-                    <span className="font-mono text-xs text-fg-faint">· {atlas.name}</span>
-                    <span className="ml-auto font-mono text-xs text-fg-faint">
-                      {graph.nodeCount} 节点
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {kw && <h2 className="mb-2 font-mono text-xs uppercase tracking-wider text-fg-faint">图集</h2>}
-
-        {loaded && filteredAtlases.length === 0 ? (
+        {/* 列表区：1/2 列自适应 + 无限滚动 */}
+        {items.length === 0 && !loading ? (
           <div className="rounded-xl border border-dashed border-line-strong px-6 py-16 text-center">
             <p className="text-sm text-fg-mute">
-              {kw ? '没有匹配的图集。' : '还没有图集。新建一个图集，开始搭建你的结构化思维导图。'}
+              {filters.keyword || filters.tags.length > 0 || filters.editableOnly
+                ? '没有符合条件的图集。'
+                : '还没有图集。登录后新建一个，开始搭建你的结构化思维导图。'}
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredAtlases.map((atlas) => (
-              <AtlasCard
-                key={atlas.id}
-                atlas={atlas}
-                graphCount={atlas.graphIds.length}
-                onRename={() => setEditing(atlas)}
-                onExport={() => void handleExport(atlas)}
-                onDelete={() => {
-                  if (window.confirm(`删除图集「${atlas.name}」及其全部 ${atlas.graphIds.length} 张图？此操作不可恢复。`)) {
-                    void deleteAtlas(atlas.id);
-                  }
-                }}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {items.map((item) => (
+              <AtlasListItem
+                key={item.id}
+                item={item}
+                onOpen={() => navigate(`/atlas/${item.id}`)}
+                onEdit={() => navigate(`/atlas/${item.id}?mode=edit`)}
+                onPublish={() => void handlePublish(item)}
+                onEditInfo={() => setEditingInfo(item)}
+                onExport={() => void handleExport(item)}
+                onDelete={() => void handleDelete(item)}
               />
             ))}
           </div>
         )}
+
+        <div ref={sentinelRef} className="py-6 text-center font-mono text-xs text-fg-faint">
+          {loading ? '加载中…' : hasMore ? '' : items.length > 0 ? '没有更多了' : ''}
+        </div>
       </main>
 
       <AtlasFormModal
@@ -177,24 +303,38 @@ export default function HomePage() {
         title="新建图集"
         submitText="创建并打开"
         onClose={() => setCreating(false)}
-        onSubmit={(name, description) => {
+        onSubmit={(name, description, tags) => {
           setCreating(false);
-          void createAtlas(name, description).then((atlas) => navigate(`/atlas/${atlas.id}`));
+          void createAtlas({ name, description, tags }).then((atlas) =>
+            navigate(`/atlas/${atlas.id}?mode=edit`),
+          );
         }}
       />
 
       <AtlasFormModal
-        open={editing !== null}
-        title="编辑图集"
+        open={editingInfo !== null}
+        title="修改图集信息"
         submitText="保存"
-        initialName={editing?.name}
-        initialDescription={editing?.description}
-        onClose={() => setEditing(null)}
-        onSubmit={(name, description) => {
-          if (editing) void updateAtlas(editing.id, { name, description });
-          setEditing(null);
+        initialName={editingInfo?.name}
+        initialDescription={editingInfo?.description}
+        initialTags={editingInfo?.tags}
+        onClose={() => setEditingInfo(null)}
+        onSubmit={(name, description, tags) => {
+          const target = editingInfo;
+          setEditingInfo(null);
+          if (target) {
+            void updateAtlasInfo(target.id, { name, description, tags }).then(() =>
+              loadPage(1, filters),
+            );
+          }
         }}
       />
+
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-line-strong bg-surface-3 px-4 py-2 text-sm text-fg shadow-lg shadow-black/40">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

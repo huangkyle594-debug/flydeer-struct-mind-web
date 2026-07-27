@@ -29,9 +29,20 @@ function readJson<T>(key: string): T | null {
   }
 }
 
+/** 存量数据兼容：旧版本图集缺少作者/状态/标签字段，读取时补默认值 */
+function normalizeAtlas(raw: Partial<Atlas>): Atlas {
+  return {
+    authorId: 'usr_local',
+    authorName: '本地用户',
+    status: 'draft',
+    tags: [],
+    ...raw,
+  } as Atlas;
+}
+
 class LocalStorageProvider implements StorageProvider {
   async listAtlases(): Promise<Atlas[]> {
-    return readJson<Atlas[]>(ATLASES_KEY) ?? [];
+    return (readJson<Partial<Atlas>[]>(ATLASES_KEY) ?? []).map(normalizeAtlas);
   }
 
   async getAtlas(atlasId: string): Promise<Atlas | null> {

@@ -19,11 +19,19 @@
 与前端 `src/types` 保持一一对应。
 
 ```ts
+// 图集状态：自动流转，不支持手动修改
+// draft --提交审核--> pending --后端审核通过--> published
+AtlasStatus = 'draft' | 'pending' | 'published'
+
 // 图集
 Atlas {
   id: string
   name: string
   description: string
+  authorId: string      // 作者由后端鉴权解析，创建/导入接口不接收该字段
+  authorName: string
+  status: AtlasStatus
+  tags: string[]        // 标签，标签全集由 GET /tags 返回
   graphIds: string[]
   rootGraphId: string
   createdAt: number
@@ -48,11 +56,24 @@ Graph {
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/atlases` | 图集列表，支持 `?keyword=` 搜索 |
-| POST | `/atlases` | 新建图集（自动创建根图），body: `{ name, description }` |
+| GET | `/atlases` | 图集列表（分页），见下方查询参数 |
+| GET | `/tags` | 标签全集（预置 + 数据聚合），用于首页筛选区 |
+| POST | `/atlases` | 新建图集（自动创建根图，状态=草稿，作者取自鉴权），body: `{ name, description, tags }` |
 | GET | `/atlases/{atlasId}` | 图集详情（含图的元信息列表，不含 nodes/edges） |
-| PATCH | `/atlases/{atlasId}` | 更新图集，body: `{ name?, description? }` |
-| DELETE | `/atlases/{atlasId}` | 删除图集及其全部图 |
+| PATCH | `/atlases/{atlasId}` | 更新图集信息，body: `{ name?, description?, tags? }` |
+| POST | `/atlases/{atlasId}/submit-review` | 草稿提交审核（draft → pending）；审核由后端异步完成，通过后 pending → published |
+| DELETE | `/atlases/{atlasId}` | 删除图集及其全部图（需编辑权限） |
+
+`GET /atlases` 查询参数（对应首页筛选区与无限滚动）：
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `keyword` | string | 匹配标题/简介/作者名 |
+| `editable` | boolean | 仅返回当前用户可编辑的图集 |
+| `tags` | string（逗号分隔） | 命中任一标签即返回 |
+| `page` / `pageSize` | number | 分页，默认 pageSize=10 |
+
+可见范围：已发布的全部图集 + 当前用户自己的全部图集（含草稿/待审核）。每项附带 `editable` 标记（后端按鉴权判定），前端据此展示编辑/删除操作。
 
 `GET /atlases` 响应示例：
 
@@ -64,10 +85,15 @@ Graph {
     "items": [
       {
         "id": "atl_xxx", "name": "产品知识库", "description": "",
+        "authorId": "usr_xxx", "authorName": "知远",
+        "status": "published", "tags": ["架构", "入门"],
         "graphIds": ["gph_a"], "rootGraphId": "gph_a",
-        "createdAt": 1753545600000, "updatedAt": 1753545600000
+        "createdAt": 1753545600000, "updatedAt": 1753545600000,
+        "editable": false
       }
-    ]
+    ],
+    "hasMore": true,
+    "total": 42
   }
 }
 ```
@@ -104,8 +130,14 @@ Graph {
 { "format": "struct-mind/atlas", "version": 1, "atlas": { /* Atlas */ }, "graphs": [ /* Graph[] */ ] }
 ```
 
-导入时服务端需重新生成 id 并重映射 `graphIds`、`parentGraphId`、图节点 `data.graphId` 的引用关系。
+导入时服务端需重新生成 id 并重映射 `graphIds`、`parentGraphId`、图节点 `data.graphId` 的引用关系；作者重置为当前登录用户（鉴权解析），状态重置为草稿。
 
-## 6. 鉴权（预留）
+## 6. 鉴权
 
-第二阶段接入用户体系后，所有接口需携带 `Authorization: Bearer <token>`，图集归属于用户，接口只返回当前用户可见的数据。
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/auth/login` | 登录，body: `{ username, password }`，返回 token 与用户信息（当前前端 mock：输入用户名即登录） |
+| POST | `/auth/logout` | 退出登录 |
+| GET | `/auth/me` | 当前用户信息 |
+
+登录后所有接口携带 `Authorization: Bearer <token>`。创建/导入图集的**作者由后端从鉴权信息解析**，前端不传作者字段；列表接口的 `editable` 同样由后端判定。未登录时可访问列表/详情的已发布内容，写操作返回 401。

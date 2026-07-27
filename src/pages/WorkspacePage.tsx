@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ReactFlowProvider, type XYPosition } from '@xyflow/react';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import { useAuthStore } from '../stores/authStore';
+import { canEditAtlas } from '../services/mockApi';
 import GraphTabs from '../features/workspace/GraphTabs';
 import Breadcrumb from '../features/workspace/Breadcrumb';
 import ModeToggle from '../features/workspace/ModeToggle';
@@ -34,8 +36,14 @@ export default function WorkspacePage() {
     void loadAtlas(atlasId).then((ok) => {
       if (cancelled) return;
       setNotFound(!ok);
+      if (!ok) return;
       const graphId = searchParams.get('graph');
-      if (ok && graphId) openGraph(graphId);
+      if (graphId) openGraph(graphId);
+      // 默认浏览模式；带 ?mode=edit 且有编辑权限（mock 鉴权）时进入编辑模式
+      const store = useWorkspaceStore.getState();
+      const editable =
+        store.atlas !== null && canEditAtlas(store.atlas, useAuthStore.getState().user);
+      if (searchParams.get('mode') === 'edit' && editable) store.setMode('edit');
     });
     return () => {
       cancelled = true;

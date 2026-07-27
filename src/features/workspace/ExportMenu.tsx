@@ -13,6 +13,7 @@ export default function ExportMenu() {
   const atlas = useWorkspaceStore((s) => s.atlas);
   const graphs = useWorkspaceStore((s) => s.graphs);
   const activeGraphId = useWorkspaceStore((s) => s.activeGraphId);
+  const mode = useWorkspaceStore((s) => s.mode);
   const addImportedGraph = useWorkspaceStore((s) => s.addImportedGraph);
 
   const [open, setOpen] = useState(false);
@@ -80,6 +81,8 @@ export default function ExportMenu() {
           <div className="my-1 border-t border-line" />
           <button
             className={itemCls}
+            disabled={mode !== 'edit'}
+            title={mode !== 'edit' ? '编辑模式下可导入' : undefined}
             onClick={() => {
               fileRef.current?.click();
               setOpen(false);

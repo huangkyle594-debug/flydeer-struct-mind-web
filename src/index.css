@@ -53,6 +53,30 @@ body {
   @apply text-fg-faint;
 }
 
+/* 滚动条：细条弱化（macOS 原生即滚动时才显示，其他平台以低对比样式贴合深色主题） */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3d5160;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 /* React Flow 深色画布：连线与手柄贴合调色板 */
 .react-flow {
   --xy-background-color: var(--color-surface-0);
