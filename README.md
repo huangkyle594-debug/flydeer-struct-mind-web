@@ -49,6 +49,14 @@ src/
 - **图（Graph）**：节点与连线构成，可通过「图节点」互相嵌套，形成类似文件路径的层级定位（工作区顶部面包屑）。
 - **工作模式**：编辑模式（增删改节点连线）与浏览模式（只读浏览、双击图节点跳转子图）。
 
+## 致谢
+
+画布节点的设计哲学参考了 [draw.io](https://www.drawio.com/) / [diagrams.net](https://app.diagrams.net/)（[jgraph/drawio](https://github.com/jgraph/drawio)）在统一图元模型、样式与形状分离、以及连接点契约等方面的思路。我们从中受益良多，在此感谢 draw.io Ltd、draw.io AG 及贡献者们将相关设计以开源方式呈现。
+
+本项目的画布基于 React Flow 独立实现，**并未内嵌或再分发** draw.io 源码。draw.io、diagrams.net 及相关标识归其权利人所有。
+
+节点设计调研详见 [doc-plan/04-drawio-nodes.md](doc-plan/04-drawio-nodes.md)。
+
 ## 许可证
 
 本项目基于 [MIT License](LICENSE) 开源。
