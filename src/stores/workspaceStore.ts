@@ -11,10 +11,23 @@ import {
 } from '@xyflow/react';
 import type { Atlas, Graph, MindNode, MindNodeType, WorkMode } from '../types';
 import { storage } from '../services/storage';
+import { saveGraphToServer, saveGraphsToServer } from '../services/mockApi';
 import { genId } from '../utils/id';
 
 const SAVE_DEBOUNCE_MS = 400;
+const NOTICE_MS = 2500;
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 关闭/离开前的保存确认请求 */
+export interface PendingClose {
+  /** close：关闭图（含子树）；leave：离开工作区（返回图集列表） */
+  intent: 'close' | 'leave';
+  /** 将被关闭的已打开图（leave 时为空） */
+  graphIds: string[];
+  /** 其中有未保存变更的图 */
+  dirtyIds: string[];
+}
 
 interface WorkspaceState {
   atlas: Atlas | null;
@@ -25,13 +38,32 @@ interface WorkspaceState {
   selectedNodeId: string | null;
   loading: boolean;
 
+  /** 未推送后端的图（本地草稿仍会自动存） */
+  dirtyGraphIds: Record<string, true>;
+  saving: boolean;
+  /** 保存结果的轻量提示（toast），自动清除 */
+  saveNotice: string | null;
+  pendingClose: PendingClose | null;
+
   loadAtlas: (atlasId: string) => Promise<boolean>;
   reset: () => void;
   openGraph: (graphId: string) => void;
-  closeGraph: (graphId: string) => void;
   setActiveGraph: (graphId: string) => void;
   setMode: (mode: WorkMode) => void;
   selectNode: (nodeId: string | null) => void;
+
+  /** 请求关闭图：级联收集已打开的子树，有脏则弹确认，否则直接关闭 */
+  requestCloseGraph: (graphId: string) => void;
+  /** 请求离开工作区：无脏图返回 true 可直接离开，否则弹确认并返回 false */
+  requestLeave: () => boolean;
+  confirmCloseSave: () => Promise<void>;
+  confirmCloseDiscard: () => void;
+  cancelClose: () => void;
+
+  /** 保存当前图到后端（mock PUT /graphs/{id}） */
+  saveActiveGraph: () => Promise<void>;
+  /** 全部保存：推送所有脏图 */
+  saveAllDirty: () => Promise<void>;
 
   createGraph: (name: string, parentGraphId: string | null) => Promise<Graph>;
   /** 导入的单图落库并加入当前图集 */
@@ -63,10 +95,16 @@ function scheduleSave(graphId: string, getGraph: () => Graph | undefined) {
   );
 }
 
+function omitKeys(record: Record<string, true>, keys: string[]): Record<string, true> {
+  const next = { ...record };
+  for (const key of keys) delete next[key];
+  return next;
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
-  /** 修改当前激活的图并触发防抖保存 */
+  /** 修改当前激活的图并触发防抖保存（本地草稿）；touch 的变更同时标脏 */
   function mutateActiveGraph(mutate: (graph: Graph) => Partial<Graph>, touch = true) {
-    const { activeGraphId, graphs } = get();
+    const { activeGraphId, graphs, dirtyGraphIds } = get();
     if (!activeGraphId) return;
     const graph = graphs[activeGraphId];
     if (!graph) return;
@@ -75,8 +113,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       ...mutate(graph),
       ...(touch ? { updatedAt: Date.now() } : {}),
     };
-    set({ graphs: { ...graphs, [activeGraphId]: next } });
+    set({
+      graphs: { ...graphs, [activeGraphId]: next },
+      ...(touch ? { dirtyGraphIds: { ...dirtyGraphIds, [activeGraphId]: true as const } } : {}),
+    });
     scheduleSave(activeGraphId, () => get().graphs[activeGraphId]);
+  }
+
+  /** 从打开列表移除一组根图标签；若激活图所属根图被关闭则切换激活图 */
+  function closeGraphs(rootIds: string[]) {
+    const { openGraphIds, activeGraphId, graphs } = get();
+    const closing = new Set(rootIds);
+    const next = openGraphIds.filter((id) => !closing.has(id));
+    let nextActive = activeGraphId;
+    const activeRoot = activeGraphId ? getGraphPath(graphs, activeGraphId)[0]?.id : null;
+    if (activeRoot && closing.has(activeRoot)) {
+      const idx = openGraphIds.indexOf(activeRoot);
+      nextActive = next[Math.min(idx, next.length - 1)] ?? null;
+    }
+    set({ openGraphIds: next, activeGraphId: nextActive, selectedNodeId: null });
+  }
+
+  function showNotice(text: string) {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    set({ saveNotice: text });
+    noticeTimer = setTimeout(() => set({ saveNotice: null }), NOTICE_MS);
   }
 
   return {
@@ -87,6 +148,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     mode: 'browse',
     selectedNodeId: null,
     loading: true,
+
+    dirtyGraphIds: {},
+    saving: false,
+    saveNotice: null,
+    pendingClose: null,
 
     loadAtlas: async (atlasId) => {
       set({ loading: true });
@@ -107,6 +173,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         openGraphIds: graphs[rootId] ? [rootId] : [],
         activeGraphId: graphs[rootId] ? rootId : null,
         selectedNodeId: null,
+        dirtyGraphIds: {},
+        pendingClose: null,
         loading: false,
       });
       return true;
@@ -120,28 +188,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         activeGraphId: null,
         selectedNodeId: null,
         mode: 'browse',
+        dirtyGraphIds: {},
+        saving: false,
+        saveNotice: null,
+        pendingClose: null,
         loading: true,
       }),
 
     openGraph: (graphId) => {
       const { graphs, openGraphIds } = get();
       if (!graphs[graphId]) return;
+      // 标签栏只承载根图：打开内嵌图时把其所属根图加入标签，激活图指向内嵌图本身
+      const rootId = getGraphPath(graphs, graphId)[0]?.id ?? graphId;
       set({
-        openGraphIds: openGraphIds.includes(graphId) ? openGraphIds : [...openGraphIds, graphId],
+        openGraphIds: openGraphIds.includes(rootId) ? openGraphIds : [...openGraphIds, rootId],
         activeGraphId: graphId,
         selectedNodeId: null,
       });
-    },
-
-    closeGraph: (graphId) => {
-      const { openGraphIds, activeGraphId } = get();
-      const next = openGraphIds.filter((id) => id !== graphId);
-      let nextActive = activeGraphId;
-      if (activeGraphId === graphId) {
-        const idx = openGraphIds.indexOf(graphId);
-        nextActive = next[Math.min(idx, next.length - 1)] ?? null;
-      }
-      set({ openGraphIds: next, activeGraphId: nextActive, selectedNodeId: null });
     },
 
     setActiveGraph: (graphId) => {
@@ -153,6 +216,85 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     setMode: (mode) => set({ mode, selectedNodeId: null }),
 
     selectNode: (nodeId) => set({ selectedNodeId: nodeId }),
+
+    requestCloseGraph: (graphId) => {
+      const { graphs, openGraphIds, dirtyGraphIds } = get();
+      // 图 = 文件夹：关闭根图标签即关闭整棵目录树，脏检查覆盖全部子孙图
+      const subtree = new Set([graphId, ...getDescendantIds(graphs, graphId)]);
+      const closingIds = openGraphIds.filter((id) => subtree.has(id));
+      if (closingIds.length === 0) return;
+      const dirtyIds = [...subtree].filter((id) => dirtyGraphIds[id]);
+      if (dirtyIds.length === 0) {
+        closeGraphs(closingIds);
+      } else {
+        set({ pendingClose: { intent: 'close', graphIds: closingIds, dirtyIds } });
+      }
+    },
+
+    requestLeave: () => {
+      const dirtyIds = Object.keys(get().dirtyGraphIds);
+      if (dirtyIds.length === 0) return true;
+      set({ pendingClose: { intent: 'leave', graphIds: [], dirtyIds } });
+      return false;
+    },
+
+    confirmCloseSave: async () => {
+      const { pendingClose, graphs, dirtyGraphIds } = get();
+      if (!pendingClose) return;
+      const toSave = pendingClose.dirtyIds
+        .map((id) => graphs[id])
+        .filter((g): g is Graph => Boolean(g));
+      set({ saving: true });
+      try {
+        await saveGraphsToServer(toSave);
+      } finally {
+        set({ saving: false });
+      }
+      set({ dirtyGraphIds: omitKeys(dirtyGraphIds, pendingClose.dirtyIds), pendingClose: null });
+      closeGraphs(pendingClose.graphIds);
+      showNotice(`已保存 ${toSave.length} 张图`);
+    },
+
+    confirmCloseDiscard: () => {
+      const { pendingClose, dirtyGraphIds } = get();
+      if (!pendingClose) return;
+      // 不保存 = 放弃脏标（内存与本地草稿保留，仅不推后端）
+      set({ dirtyGraphIds: omitKeys(dirtyGraphIds, pendingClose.dirtyIds), pendingClose: null });
+      closeGraphs(pendingClose.graphIds);
+    },
+
+    cancelClose: () => set({ pendingClose: null }),
+
+    saveActiveGraph: async () => {
+      const { activeGraphId, graphs, dirtyGraphIds, saving } = get();
+      if (!activeGraphId || saving) return;
+      const graph = graphs[activeGraphId];
+      if (!graph) return;
+      set({ saving: true });
+      try {
+        await saveGraphToServer(graph);
+      } finally {
+        set({ saving: false });
+      }
+      set({ dirtyGraphIds: omitKeys(dirtyGraphIds, [activeGraphId]) });
+      showNotice(`已保存「${graph.name}」`);
+    },
+
+    saveAllDirty: async () => {
+      const { graphs, dirtyGraphIds, saving } = get();
+      if (saving) return;
+      const ids = Object.keys(dirtyGraphIds);
+      const toSave = ids.map((id) => graphs[id]).filter((g): g is Graph => Boolean(g));
+      if (toSave.length === 0) return;
+      set({ saving: true });
+      try {
+        await saveGraphsToServer(toSave);
+      } finally {
+        set({ saving: false });
+      }
+      set({ dirtyGraphIds: omitKeys(get().dirtyGraphIds, ids) });
+      showNotice(`已保存 ${toSave.length} 张图`);
+    },
 
     createGraph: async (name, parentGraphId) => {
       const { atlas, graphs } = get();
@@ -262,4 +404,54 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
     current = current.parentGraphId ? graphs[current.parentGraphId] : undefined;
   }
   return path;
+}
+
+/** 收集某图目录树下的全部子孙图 id */
+export function getDescendantIds(graphs: Record<string, Graph>, graphId: string): string[] {
+  const result: string[] = [];
+  const visited = new Set<string>([graphId]);
+  const queue = [graphId];
+  while (queue.length > 0) {
+    const parent = queue.shift()!;
+    for (const graph of Object.values(graphs)) {
+      if (graph.parentGraphId === parent && !visited.has(graph.id)) {
+        visited.add(graph.id);
+        result.push(graph.id);
+        queue.push(graph.id);
+      }
+    }
+  }
+  return result;
+}
+
+/** 图目录树节点（文件夹语义），由 parentGraphId 推导 */
+export interface GraphTreeNode {
+  graph: Graph;
+  children: GraphTreeNode[];
+}
+
+/** 构建某根图的目录树（带环防御），子图按创建时间排序 */
+export function buildGraphTree(
+  graphs: Record<string, Graph>,
+  rootId: string,
+): GraphTreeNode | null {
+  const root = graphs[rootId];
+  if (!root) return null;
+  const byParent = new Map<string, Graph[]>();
+  for (const graph of Object.values(graphs)) {
+    if (!graph.parentGraphId) continue;
+    const list = byParent.get(graph.parentGraphId) ?? [];
+    list.push(graph);
+    byParent.set(graph.parentGraphId, list);
+  }
+  const visited = new Set<string>();
+  function build(graph: Graph): GraphTreeNode {
+    visited.add(graph.id);
+    const children = (byParent.get(graph.id) ?? [])
+      .filter((g) => !visited.has(g.id))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(build);
+    return { graph, children };
+  }
+  return build(root);
 }

@@ -243,6 +243,20 @@ export async function removeAtlas(atlasId: string): Promise<void> {
   await storage.deleteAtlas(atlasId);
 }
 
+// ---------- 图的保存（PUT /graphs/{graphId}） ----------
+
+/** 保存单张图到后端（mock：模拟网络延迟后落库） */
+export async function saveGraphToServer(graph: Graph): Promise<void> {
+  await delay();
+  await storage.saveGraph(graph);
+}
+
+/** 全部保存：第一阶段实现为逐张 PUT（见 doc/02-api-design.md 说明） */
+export async function saveGraphsToServer(graphs: Graph[]): Promise<void> {
+  await delay();
+  for (const graph of graphs) await storage.saveGraph(graph);
+}
+
 /** 导入图集：重映射 id，作者归当前登录用户，状态重置为草稿 */
 export async function importAtlas(file: AtlasExportFile): Promise<Atlas> {
   const user = requireUser();
