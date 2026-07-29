@@ -10,6 +10,7 @@ import GraphTreePanel from '../features/workspace/GraphTreePanel';
 import ModeToggle from '../features/workspace/ModeToggle';
 import ActionsMenu from '../features/workspace/ActionsMenu';
 import CloseConfirmModal from '../features/workspace/CloseConfirmModal';
+import DeleteConfirmModal from '../features/workspace/DeleteConfirmModal';
 import NodePalette from '../features/workspace/NodePalette';
 import CanvasArea from '../features/workspace/CanvasArea';
 import NodeDetailDrawer from '../features/workspace/NodeDetailDrawer';
@@ -171,6 +172,7 @@ export default function WorkspacePage() {
       )}
 
       <CloseConfirmModal />
+      <DeleteConfirmModal />
 
       <GraphLinkModal
         open={pendingGraphNodePos !== null}

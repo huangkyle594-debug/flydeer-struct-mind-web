@@ -29,6 +29,13 @@ export interface PendingClose {
   dirtyIds: string[];
 }
 
+/** 目录树 ×：删除图及其子孙的确认请求 */
+export interface PendingDelete {
+  /** 将被删除的图（含子树），首项为用户点击的目标 */
+  graphIds: string[];
+  dirtyIds: string[];
+}
+
 interface WorkspaceState {
   atlas: Atlas | null;
   graphs: Record<string, Graph>;
@@ -44,6 +51,7 @@ interface WorkspaceState {
   /** 保存结果的轻量提示（toast），自动清除 */
   saveNotice: string | null;
   pendingClose: PendingClose | null;
+  pendingDelete: PendingDelete | null;
 
   loadAtlas: (atlasId: string) => Promise<boolean>;
   reset: () => void;
@@ -59,6 +67,11 @@ interface WorkspaceState {
   confirmCloseSave: () => Promise<void>;
   confirmCloseDiscard: () => void;
   cancelClose: () => void;
+
+  /** 请求删除图及其子孙（目录树上的 ×） */
+  requestDeleteGraph: (graphId: string) => void;
+  confirmDelete: () => Promise<void>;
+  cancelDelete: () => void;
 
   /** 保存当前图到后端（mock PUT /graphs/{id}） */
   saveActiveGraph: () => Promise<void>;
@@ -153,6 +166,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     saving: false,
     saveNotice: null,
     pendingClose: null,
+    pendingDelete: null,
 
     loadAtlas: async (atlasId) => {
       set({ loading: true });
@@ -175,6 +189,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         selectedNodeId: null,
         dirtyGraphIds: {},
         pendingClose: null,
+        pendingDelete: null,
         loading: false,
       });
       return true;
@@ -192,6 +207,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         saving: false,
         saveNotice: null,
         pendingClose: null,
+        pendingDelete: null,
         loading: true,
       }),
 
@@ -265,6 +281,105 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     cancelClose: () => set({ pendingClose: null }),
 
+    requestDeleteGraph: (graphId) => {
+      const { graphs, dirtyGraphIds } = get();
+      if (!graphs[graphId]) return;
+      const graphIds = [graphId, ...getDescendantIds(graphs, graphId)];
+      set({
+        pendingDelete: {
+          graphIds,
+          dirtyIds: graphIds.filter((id) => dirtyGraphIds[id]),
+        },
+      });
+    },
+
+    confirmDelete: async () => {
+      const { pendingDelete, atlas, graphs, openGraphIds, activeGraphId, dirtyGraphIds } = get();
+      if (!pendingDelete || !atlas) return;
+      const removing = new Set(pendingDelete.graphIds);
+      const targetId = pendingDelete.graphIds[0];
+      const parentId = graphs[targetId]?.parentGraphId ?? null;
+
+      // 清理其它图中指向被删图的图节点
+      const nextGraphs: Record<string, Graph> = {};
+      const touchedIds: string[] = [];
+      for (const [id, graph] of Object.entries(graphs)) {
+        if (removing.has(id)) continue;
+        const cleanedNodes = graph.nodes.filter(
+          (n) => !(n.type === 'graph' && removing.has(n.data.graphId)),
+        );
+        if (cleanedNodes.length === graph.nodes.length) {
+          nextGraphs[id] = graph;
+          continue;
+        }
+        const nodeIds = new Set(cleanedNodes.map((n) => n.id));
+        const cleanedEdges = graph.edges.filter(
+          (e) => nodeIds.has(e.source) && nodeIds.has(e.target),
+        );
+        nextGraphs[id] = {
+          ...graph,
+          nodes: cleanedNodes,
+          edges: cleanedEdges,
+          updatedAt: Date.now(),
+        };
+        touchedIds.push(id);
+      }
+
+      for (const id of pendingDelete.graphIds) {
+        await storage.deleteGraph(id);
+      }
+      for (const id of touchedIds) {
+        await storage.saveGraph(nextGraphs[id]);
+      }
+
+      const remainingIds = atlas.graphIds.filter((id) => !removing.has(id));
+      let rootGraphId = atlas.rootGraphId;
+      if (removing.has(rootGraphId)) {
+        rootGraphId =
+          remainingIds.find((id) => nextGraphs[id]?.parentGraphId === null) ??
+          remainingIds[0] ??
+          '';
+      }
+      const nextAtlas: Atlas = {
+        ...atlas,
+        graphIds: remainingIds,
+        rootGraphId,
+        updatedAt: Date.now(),
+      };
+      await storage.saveAtlas(nextAtlas);
+
+      const nextOpen = openGraphIds.filter((id) => !removing.has(id));
+      let nextActive = activeGraphId;
+      if (activeGraphId && removing.has(activeGraphId)) {
+        if (parentId && nextGraphs[parentId]) nextActive = parentId;
+        else if (nextOpen[0]) nextActive = nextOpen[0];
+        else if (rootGraphId && nextGraphs[rootGraphId]) nextActive = rootGraphId;
+        else nextActive = null;
+
+        if (nextActive && nextGraphs[nextActive]) {
+          const activeRoot = getGraphPath(nextGraphs, nextActive)[0]?.id;
+          if (activeRoot && !nextOpen.includes(activeRoot)) nextOpen.push(activeRoot);
+        }
+      }
+
+      set({
+        atlas: nextAtlas,
+        graphs: nextGraphs,
+        openGraphIds: nextOpen,
+        activeGraphId: nextActive && nextGraphs[nextActive] ? nextActive : null,
+        selectedNodeId: null,
+        dirtyGraphIds: omitKeys(dirtyGraphIds, pendingDelete.graphIds),
+        pendingDelete: null,
+      });
+      showNotice(
+        pendingDelete.graphIds.length > 1
+          ? `已删除 ${pendingDelete.graphIds.length} 张图`
+          : `已删除「${graphs[targetId]?.name ?? ''}」`,
+      );
+    },
+
+    cancelDelete: () => set({ pendingDelete: null }),
+
     saveActiveGraph: async () => {
       const { activeGraphId, graphs, dirtyGraphIds, saving } = get();
       if (!activeGraphId || saving) return;
@@ -297,7 +412,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     createGraph: async (name, parentGraphId) => {
-      const { atlas, graphs } = get();
+      const { atlas, graphs, dirtyGraphIds } = get();
       if (!atlas) throw new Error('图集未加载');
       const now = Date.now();
       const graph: Graph = {
@@ -315,14 +430,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         graphIds: [...atlas.graphIds, graph.id],
         updatedAt: now,
       };
+      // 本地草稿落库；尚未显式「保存到后端」，故标脏
       await storage.saveGraph(graph);
       await storage.saveAtlas(nextAtlas);
-      set({ atlas: nextAtlas, graphs: { ...graphs, [graph.id]: graph } });
+      set({
+        atlas: nextAtlas,
+        graphs: { ...graphs, [graph.id]: graph },
+        dirtyGraphIds: { ...dirtyGraphIds, [graph.id]: true },
+      });
       return graph;
     },
 
     addImportedGraph: async (graph) => {
-      const { atlas, graphs, openGraphIds } = get();
+      const { atlas, graphs, openGraphIds, dirtyGraphIds } = get();
       if (!atlas) return;
       const nextAtlas: Atlas = {
         ...atlas,
@@ -337,6 +457,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         openGraphIds: [...openGraphIds, graph.id],
         activeGraphId: graph.id,
         selectedNodeId: null,
+        dirtyGraphIds: { ...dirtyGraphIds, [graph.id]: true },
       });
     },
 
