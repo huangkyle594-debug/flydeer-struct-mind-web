@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import logoUrl from '../assets/logo.png';
-import type { AtlasListEntry, Graph } from '../types';
+import type { AtlasListEntry } from '../types';
 import { useAuthStore } from '../stores/authStore';
 import {
   createAtlas,
   fetchAtlasPage,
   fetchTags,
-  importAtlas,
   removeAtlas,
   submitForReview,
   updateAtlasInfo,
-} from '../services/mockApi';
+} from '../api/structMind';
+import { isApiError } from '../lib/apiError';
+import {
+  importAtlasLocal,
+  isAtlasFile,
+  isLocalImportedAtlasId,
+  readJsonFile,
+} from '../services/importExport';
 import { storage } from '../services/storage';
-import { exportAtlasFile, isAtlasFile, readJsonFile } from '../services/importExport';
 import AtlasListItem from '../features/atlas/AtlasListItem';
 import AtlasFormModal from '../features/atlas/AtlasFormModal';
 import UserMenu from '../features/auth/UserMenu';
@@ -24,10 +29,16 @@ interface Filters {
   tags: string[];
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  if (isApiError(err)) return err.message || fallback;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 export default function HomePage() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
-  const openLogin = useAuthStore((s) => s.openLogin);
+  const status = useAuthStore((s) => s.status);
 
   const [keywordInput, setKeywordInput] = useState('');
   const [filters, setFilters] = useState<Filters>({ keyword: '', editableOnly: false, tags: [] });
@@ -54,19 +65,62 @@ export default function HomePage() {
     toastTimer.current = setTimeout(() => setToast(''), 3000);
   }
 
-  const loadPage = useCallback(
-    async (targetPage: number, f: Filters) => {
-      const seq = ++requestSeq.current;
-      setLoading(true);
-      const res = await fetchAtlasPage({ ...f, page: targetPage });
+  const loadPage = useCallback(async (targetPage: number, f: Filters) => {
+    const seq = ++requestSeq.current;
+    setLoading(true);
+    try {
+      const res = await fetchAtlasPage({
+        keyword: f.keyword || undefined,
+        editable: f.editableOnly || undefined,
+        tags: f.tags.length ? f.tags : undefined,
+        page: targetPage,
+        pageSize: 10,
+      });
       if (seq !== requestSeq.current) return;
-      setItems((prev) => (targetPage === 1 ? res.items : [...prev, ...res.items]));
+
+      let nextItems = res.items;
+      // 第一页仅合并「当前用户」的纯前端导入；旧 mock 种子不再进列表
+      if (targetPage === 1 && user) {
+        const local = await storage.listLocalAtlases();
+        const kw = f.keyword.trim().toLowerCase();
+        const localEntries: AtlasListEntry[] = local
+          .filter((a) => isLocalImportedAtlasId(a.id) && a.authorId === user.id)
+          .filter(
+            (a) =>
+              !kw ||
+              a.name.toLowerCase().includes(kw) ||
+              a.description.toLowerCase().includes(kw) ||
+              a.authorName.toLowerCase().includes(kw),
+          )
+          .filter((a) => f.tags.length === 0 || a.tags.some((t) => f.tags.includes(t)))
+          .map((a) => ({
+            id: a.id,
+            name: a.name,
+            description: a.description,
+            authorId: a.authorId,
+            authorName: a.authorName,
+            status: a.status,
+            tags: a.tags,
+            createdAt: a.createdAt,
+            updatedAt: a.updatedAt,
+            editable: true,
+          }))
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        nextItems = [...localEntries, ...res.items];
+      }
+
+      setItems((prev) => (targetPage === 1 ? nextItems : [...prev, ...res.items]));
       setPage(targetPage);
       setHasMore(res.hasMore);
-      setLoading(false);
-    },
-    [],
-  );
+    } catch (err) {
+      if (seq !== requestSeq.current) return;
+      if (targetPage === 1) setItems([]);
+      setHasMore(false);
+      showToast(errorMessage(err, '加载图集失败'));
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, [user]);
 
   // 筛选条件或登录态变化 → 回到第一页重新请求
   useEffect(() => {
@@ -74,7 +128,9 @@ export default function HomePage() {
   }, [filters, user?.id, loadPage]);
 
   useEffect(() => {
-    void fetchTags().then(setAllTags);
+    void fetchTags()
+      .then(setAllTags)
+      .catch((err) => showToast(errorMessage(err, '加载标签失败')));
   }, []);
 
   // 退出登录后"可编辑"筛选失效，自动复位
@@ -98,10 +154,9 @@ export default function HomePage() {
     return () => observer.disconnect();
   }, [page, hasMore, loading, filters, loadPage]);
 
+  /** 未登录静默忽略，不弹窗、不跳转 */
   function ensureLogin(): boolean {
-    if (user) return true;
-    openLogin();
-    return false;
+    return status === 'authenticated' && user !== null;
   }
 
   function toggleTag(tag: string) {
@@ -118,39 +173,53 @@ export default function HomePage() {
 
   async function handleImportFile(file: File) {
     setImportError('');
+    if (!ensureLogin() || !user) {
+      setImportError('请先登录后再导入图集。');
+      return;
+    }
     try {
       const data = await readJsonFile(file);
       if (!isAtlasFile(data)) {
         setImportError('文件格式不正确，请选择导出的图集 JSON（struct-mind/atlas）。');
         return;
       }
-      await importAtlas(data);
-      showToast('导入成功，已作为你的草稿保存');
+      const entry = await importAtlasLocal(data, user);
+      showToast('导入成功：已保存到本地');
       void loadPage(1, filters);
+      navigate(`/atlas/${entry.id}?mode=edit`, { state: { atlas: entry } });
     } catch {
       setImportError('无法解析该文件，请确认是有效的 JSON。');
     }
   }
 
-  async function handleExport(item: AtlasListEntry) {
-    const graphs = (
-      await Promise.all(item.graphIds.map((id) => storage.getGraph(id)))
-    ).filter((g): g is Graph => g !== null);
-    exportAtlasFile(item, graphs);
-  }
-
   async function handlePublish(item: AtlasListEntry) {
-    await submitForReview(item.id);
-    showToast('已提交审核，审核通过后将对所有人可见');
-    void loadPage(1, filters);
+    if (isLocalImportedAtlasId(item.id)) {
+      showToast('本地导入的图集暂不支持提交审核');
+      return;
+    }
+    try {
+      await submitForReview(item.id);
+      showToast('已提交审核，审核通过后将对所有人可见');
+      void loadPage(1, filters);
+    } catch (err) {
+      showToast(errorMessage(err, '提交审核失败'));
+    }
   }
 
   async function handleDelete(item: AtlasListEntry) {
-    if (!window.confirm(`删除图集「${item.name}」及其全部 ${item.graphIds.length} 张图？此操作不可恢复。`)) {
+    if (!window.confirm(`删除图集「${item.name}」？此操作不可恢复。`)) {
       return;
     }
-    await removeAtlas(item.id);
-    void loadPage(1, filters);
+    try {
+      if (isLocalImportedAtlasId(item.id)) {
+        await storage.deleteLocalAtlas(item.id);
+      } else {
+        await removeAtlas(item.id);
+      }
+      void loadPage(1, filters);
+    } catch (err) {
+      showToast(errorMessage(err, '删除失败'));
+    }
   }
 
   const filterLabel = 'w-12 shrink-0 text-sm text-fg-mute';
@@ -159,7 +228,9 @@ export default function HomePage() {
     <div className="min-h-full">
       <header className="border-b border-line bg-surface-1">
         <div className="mx-auto flex max-w-5xl items-center gap-3 px-6 py-3">
-          <img src={logoUrl} alt="飞天小鹭" className="size-9 shrink-0" />
+          <a href="/" className="shrink-0" aria-label="返回首页" title="返回首页">
+            <img src={logoUrl} alt="飞天小鹭" className="size-9" />
+          </a>
           <h1 className="font-display text-lg font-bold tracking-tight text-fg">结构导图</h1>
           <div className="ml-auto flex items-center gap-2">
             <button
@@ -273,7 +344,7 @@ export default function HomePage() {
             <p className="text-sm text-fg-mute">
               {filters.keyword || filters.tags.length > 0 || filters.editableOnly
                 ? '没有符合条件的图集。'
-                : '还没有图集。登录后新建一个，开始搭建你的结构化思维导图。'}
+                : '还没有图集。在首页登录后可新建，开始搭建你的结构化思维导图。'}
             </p>
           </div>
         ) : (
@@ -282,11 +353,9 @@ export default function HomePage() {
               <AtlasListItem
                 key={item.id}
                 item={item}
-                onOpen={() => navigate(`/atlas/${item.id}`)}
-                onEdit={() => navigate(`/atlas/${item.id}?mode=edit`)}
+                onOpen={() => navigate(`/atlas/${item.id}`, { state: { atlas: item } })}
                 onPublish={() => void handlePublish(item)}
                 onEditInfo={() => setEditingInfo(item)}
-                onExport={() => void handleExport(item)}
                 onDelete={() => void handleDelete(item)}
               />
             ))}
@@ -302,12 +371,13 @@ export default function HomePage() {
         open={creating}
         title="新建图集"
         submitText="创建并打开"
+        availableTags={allTags}
         onClose={() => setCreating(false)}
         onSubmit={(name, description, tags) => {
           setCreating(false);
-          void createAtlas({ name, description, tags }).then((atlas) =>
-            navigate(`/atlas/${atlas.id}?mode=edit`),
-          );
+          void createAtlas({ name, description, tags })
+            .then((atlas) => navigate(`/atlas/${atlas.id}?mode=edit`, { state: { atlas } }))
+            .catch((err) => showToast(errorMessage(err, '创建失败')));
         }}
       />
 
@@ -315,6 +385,7 @@ export default function HomePage() {
         open={editingInfo !== null}
         title="修改图集信息"
         submitText="保存"
+        availableTags={allTags}
         initialName={editingInfo?.name}
         initialDescription={editingInfo?.description}
         initialTags={editingInfo?.tags}
@@ -322,11 +393,27 @@ export default function HomePage() {
         onSubmit={(name, description, tags) => {
           const target = editingInfo;
           setEditingInfo(null);
-          if (target) {
-            void updateAtlasInfo(target.id, { name, description, tags }).then(() =>
-              loadPage(1, filters),
-            );
-          }
+          if (!target) return;
+          void (async () => {
+            try {
+              if (isLocalImportedAtlasId(target.id)) {
+                const local = await storage.getLocalAtlas(target.id);
+                if (!local) throw new Error('本地图集不存在');
+                await storage.saveLocalAtlas({
+                  ...local,
+                  name,
+                  description,
+                  tags,
+                  updatedAt: Date.now(),
+                });
+              } else {
+                await updateAtlasInfo(target.id, { name, description, tags });
+              }
+              await loadPage(1, filters);
+            } catch (err) {
+              showToast(errorMessage(err, '保存失败'));
+            }
+          })();
         }}
       />
 

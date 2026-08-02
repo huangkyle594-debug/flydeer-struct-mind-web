@@ -1,4 +1,12 @@
-import type { Atlas, AtlasExportFile, Graph, GraphExportFile } from '../types';
+import type {
+  AtlasExportFile,
+  AtlasListEntry,
+  Graph,
+  GraphExportFile,
+  User,
+  WorkspaceAtlas,
+} from '../types';
+import { storage } from './storage';
 import { genId } from '../utils/id';
 
 function downloadJson(filename: string, data: unknown) {
@@ -16,7 +24,7 @@ export function exportGraphFile(graph: Graph) {
   downloadJson(`${graph.name}.graph.json`, file);
 }
 
-export function exportAtlasFile(atlas: Atlas, graphs: Graph[]) {
+export function exportAtlasFile(atlas: WorkspaceAtlas, graphs: Graph[]) {
   const file: AtlasExportFile = { format: 'struct-mind/atlas', version: 1, atlas, graphs };
   downloadJson(`${atlas.name}.atlas.json`, file);
 }
@@ -45,7 +53,7 @@ export function isGraphFile(data: unknown): data is GraphExportFile {
 }
 
 /** 导入图集：重新生成全部 id 并重映射引用关系，避免与本地已有数据冲突 */
-export function remapAtlasImport(file: AtlasExportFile): { atlas: Atlas; graphs: Graph[] } {
+export function remapAtlasImport(file: AtlasExportFile): { atlas: WorkspaceAtlas; graphs: Graph[] } {
   const now = Date.now();
   const atlasId = genId('atl');
   const idMap = new Map<string, string>();
@@ -64,16 +72,56 @@ export function remapAtlasImport(file: AtlasExportFile): { atlas: Atlas; graphs:
     updatedAt: now,
   }));
 
-  const atlas: Atlas = {
-    ...file.atlas,
+  const prevRoot = file.atlas.rootGraphId;
+  const atlas: WorkspaceAtlas = {
     id: atlasId,
+    name: file.atlas.name,
+    description: file.atlas.description ?? '',
+    authorId: file.atlas.authorId,
+    authorName: file.atlas.authorName,
+    status: 'draft',
+    tags: file.atlas.tags ?? [],
     graphIds: graphs.map((g) => g.id),
-    rootGraphId: idMap.get(file.atlas.rootGraphId) ?? graphs[0]?.id ?? '',
+    rootGraphId: (prevRoot ? idMap.get(prevRoot) : undefined) ?? graphs[0]?.id ?? '',
     createdAt: now,
     updatedAt: now,
   };
 
   return { atlas, graphs };
+}
+
+/** 纯前端导入：重映射 ID 后写入 localStorage，不调用任何后端接口 */
+export async function importAtlasLocal(
+  file: AtlasExportFile,
+  user: User,
+): Promise<AtlasListEntry> {
+  const { atlas, graphs } = remapAtlasImport(file);
+  const owned: WorkspaceAtlas = {
+    ...atlas,
+    authorId: user.id,
+    authorName: user.name,
+    status: 'draft',
+  };
+
+  for (const graph of graphs) await storage.saveGraph(graph);
+  await storage.saveLocalAtlas(owned);
+  return {
+    id: owned.id,
+    name: owned.name,
+    description: owned.description,
+    authorId: owned.authorId,
+    authorName: owned.authorName,
+    status: owned.status,
+    tags: owned.tags,
+    createdAt: owned.createdAt,
+    updatedAt: owned.updatedAt,
+    editable: true,
+  };
+}
+
+/** 是否为纯前端导入的本地图集（未上云） */
+export function isLocalImportedAtlasId(atlasId: string): boolean {
+  return atlasId.startsWith('atl_');
 }
 
 /** 导入单图到指定图集：生成新 id，作为图集内的顶层图（无父图） */

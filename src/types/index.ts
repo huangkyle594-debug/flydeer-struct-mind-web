@@ -21,27 +21,27 @@ export type MindEdge = Edge;
 
 export type MindNodeType = NonNullable<MindNode['type']>;
 
-/** 用户（mock 登录体系） */
+/** 用户（来自 GET /api/v1/user/me） */
 export interface User {
   id: string;
   name: string;
+  verified: boolean;
+  channel?: 'PHONE' | 'GITEE' | 'GITHUB';
 }
 
 /** 图集状态：自动流转 草稿 → (发布) 待审核 → (后端审核) 已发布 */
 export type AtlasStatus = 'draft' | 'pending' | 'published';
 
-/** 图集：思维导图的集合，关联关系的边界，独立工作区 */
+/** 图集元信息（对齐后端 AtlasVO，不含下属图） */
 export interface Atlas {
   id: string;
   name: string;
   description: string;
-  /** 作者由后端鉴权解析（mock：登录态写入） */
+  /** 作者由后端从 Token 解析写入 */
   authorId: string;
   authorName: string;
   status: AtlasStatus;
   tags: string[];
-  graphIds: string[];
-  rootGraphId: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -49,6 +49,19 @@ export interface Atlas {
 /** 首页列表项：后端返回是否有编辑权限 */
 export interface AtlasListEntry extends Atlas {
   editable: boolean;
+}
+
+/** 工作区本地侧车：图引用仅存前端，服务端图集接口不返回 */
+export interface WorkspaceAtlas extends Atlas {
+  graphIds: string[];
+  rootGraphId: string;
+}
+
+/** 首页分页结果 */
+export interface AtlasPage {
+  items: AtlasListEntry[];
+  hasMore: boolean;
+  total: number;
 }
 
 /** 单张图 */
@@ -82,6 +95,7 @@ export interface GraphExportFile {
 export interface AtlasExportFile {
   format: 'struct-mind/atlas';
   version: 1;
-  atlas: Atlas;
+  /** 导出可附带本地 graphIds/rootGraphId；导入为纯前端，写入 localStorage */
+  atlas: Atlas & Partial<Pick<WorkspaceAtlas, 'graphIds' | 'rootGraphId'>>;
   graphs: Graph[];
 }

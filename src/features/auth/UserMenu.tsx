@@ -1,59 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '../../stores/authStore';
 
-/** 顶栏用户登录管理：未登录显示登录按钮，已登录显示头像 + 菜单 */
+/** 顶栏用户指示：仅已登录时展示头像 + 实名标识，无菜单/交互 */
 export default function UserMenu() {
+  const status = useAuthStore((s) => s.status);
   const user = useAuthStore((s) => s.user);
-  const openLogin = useAuthStore((s) => s.openLogin);
-  const logout = useAuthStore((s) => s.logout);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onClick = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onClick);
-    return () => window.removeEventListener('mousedown', onClick);
-  }, [menuOpen]);
+  if (status !== 'authenticated' || !user) return null;
 
-  if (!user) {
-    return (
-      <button
-        onClick={openLogin}
-        className="rounded-md border border-line-strong bg-surface-2 px-3.5 py-2 text-sm text-fg-mute hover:bg-surface-3 hover:text-fg"
-      >
-        登录
-      </button>
-    );
-  }
+  const initial = (Array.from(user.name.trim())[0] ?? '?').toUpperCase();
 
   return (
-    <div ref={menuRef} className="relative">
-      <button
-        onClick={() => setMenuOpen((v) => !v)}
-        aria-label={`用户 ${user.name}`}
-        title={user.name}
-        className="flex size-9 items-center justify-center rounded-full bg-accent-deep font-display text-sm font-semibold text-white hover:bg-accent-hover"
-      >
-        {user.name.slice(0, 1).toUpperCase()}
-      </button>
-      {menuOpen && (
-        <div className="absolute right-0 z-30 mt-1 w-36 overflow-hidden rounded-lg border border-line-strong bg-surface-3 py-1 shadow-lg shadow-black/40">
-          <div className="border-b border-line px-3 py-2 text-sm font-medium text-fg">
-            {user.name}
-          </div>
-          <button
-            onClick={() => {
-              setMenuOpen(false);
-              logout();
-            }}
-            className="block w-full px-3 py-1.5 text-left text-sm text-fg-mute hover:bg-white/5 hover:text-fg"
-          >
-            退出登录
-          </button>
-        </div>
+    <div
+      className="relative inline-flex"
+      aria-label={`用户 ${user.name}`}
+      title={user.name}
+    >
+      <div className="flex size-9 items-center justify-center rounded-full bg-accent-deep font-display text-sm font-semibold text-white select-none">
+        {initial}
+      </div>
+      {user.verified && (
+        <span
+          title="已实名"
+          className="absolute -right-px -bottom-px z-10 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 ring-2 ring-surface-1"
+        >
+          <svg viewBox="0 0 12 12" className="size-2.5 text-white" aria-hidden>
+            <path
+              fill="currentColor"
+              d="M4.7 8.4 2.3 6l.9-.9 1.5 1.5L8.8 3.5l.9.9z"
+            />
+          </svg>
+        </span>
       )}
     </div>
   );

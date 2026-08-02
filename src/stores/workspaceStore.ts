@@ -9,7 +9,7 @@ import {
   type Viewport,
   type XYPosition,
 } from '@xyflow/react';
-import type { Atlas, Graph, MindNode, MindNodeType, WorkMode } from '../types';
+import type { Atlas, Graph, MindNode, MindNodeType, WorkMode, WorkspaceAtlas } from '../types';
 import { storage } from '../services/storage';
 import { saveGraphToServer, saveGraphsToServer } from '../services/mockApi';
 import { genId } from '../utils/id';
@@ -37,7 +37,7 @@ export interface PendingDelete {
 }
 
 interface WorkspaceState {
-  atlas: Atlas | null;
+  atlas: WorkspaceAtlas | null;
   graphs: Record<string, Graph>;
   openGraphIds: string[];
   activeGraphId: string | null;
@@ -53,7 +53,8 @@ interface WorkspaceState {
   pendingClose: PendingClose | null;
   pendingDelete: PendingDelete | null;
 
-  loadAtlas: (atlasId: string) => Promise<boolean>;
+  /** 打开工作区：用列表/创建结果传入的元信息，不请求图集详情 */
+  loadAtlas: (atlasId: string, meta?: Atlas) => Promise<boolean>;
   reset: () => void;
   openGraph: (graphId: string) => void;
   setActiveGraph: (graphId: string) => void;
@@ -168,24 +169,60 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     pendingClose: null,
     pendingDelete: null,
 
-    loadAtlas: async (atlasId) => {
+    loadAtlas: async (atlasId, meta) => {
       set({ loading: true });
-      const atlas = await storage.getAtlas(atlasId);
-      if (!atlas) {
-        set({ loading: false, atlas: null });
-        return false;
-      }
+
+      const local = await storage.getLocalAtlas(atlasId);
+      // 列表/创建传入优先；刷新页时回退本地缓存；再不行用占位元信息（不请求 detail）
+      const baseMeta: Atlas = meta ?? (local
+        ? {
+            id: local.id,
+            name: local.name,
+            description: local.description,
+            authorId: local.authorId,
+            authorName: local.authorName,
+            status: local.status,
+            tags: local.tags,
+            createdAt: local.createdAt,
+            updatedAt: local.updatedAt,
+          }
+        : {
+            id: atlasId,
+            name: '',
+            description: '',
+            authorId: '',
+            authorName: '',
+            status: 'draft',
+            tags: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+
       const graphs: Record<string, Graph> = {};
-      for (const graphId of atlas.graphIds) {
-        const graph = await storage.getGraph(graphId);
-        if (graph) graphs[graph.id] = graph;
-      }
-      const rootId = atlas.rootGraphId;
+      const localGraphs = await storage.listGraphsByAtlas(atlasId);
+      for (const graph of localGraphs) graphs[graph.id] = graph;
+
+      const graphIds = local?.graphIds.filter((id) => graphs[id]) ?? Object.keys(graphs);
+      // 无「主图」概念：不自动建图；由用户自行新建。rootGraphId 仅作本地侧车兼容字段
+      const rootGraphId =
+        (local?.rootGraphId && graphs[local.rootGraphId] ? local.rootGraphId : undefined) ??
+        graphIds.find((id) => graphs[id]?.parentGraphId === null) ??
+        graphIds[0] ??
+        '';
+
+      const atlas: WorkspaceAtlas = {
+        ...baseMeta,
+        id: atlasId,
+        graphIds,
+        rootGraphId,
+      };
+      await storage.saveLocalAtlas(atlas);
+
       set({
         atlas,
         graphs,
-        openGraphIds: graphs[rootId] ? [rootId] : [],
-        activeGraphId: graphs[rootId] ? rootId : null,
+        openGraphIds: [],
+        activeGraphId: null,
         selectedNodeId: null,
         dirtyGraphIds: {},
         pendingClose: null,
@@ -340,13 +377,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           remainingIds[0] ??
           '';
       }
-      const nextAtlas: Atlas = {
+      const nextAtlas: WorkspaceAtlas = {
         ...atlas,
         graphIds: remainingIds,
         rootGraphId,
         updatedAt: Date.now(),
       };
-      await storage.saveAtlas(nextAtlas);
+      await storage.saveLocalAtlas(nextAtlas);
 
       const nextOpen = openGraphIds.filter((id) => !removing.has(id));
       let nextActive = activeGraphId;
@@ -425,14 +462,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         createdAt: now,
         updatedAt: now,
       };
-      const nextAtlas: Atlas = {
+      const nextAtlas: WorkspaceAtlas = {
         ...atlas,
         graphIds: [...atlas.graphIds, graph.id],
         updatedAt: now,
       };
       // 本地草稿落库；尚未显式「保存到后端」，故标脏
       await storage.saveGraph(graph);
-      await storage.saveAtlas(nextAtlas);
+      await storage.saveLocalAtlas(nextAtlas);
       set({
         atlas: nextAtlas,
         graphs: { ...graphs, [graph.id]: graph },
@@ -444,13 +481,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     addImportedGraph: async (graph) => {
       const { atlas, graphs, openGraphIds, dirtyGraphIds } = get();
       if (!atlas) return;
-      const nextAtlas: Atlas = {
+      const nextAtlas: WorkspaceAtlas = {
         ...atlas,
         graphIds: [...atlas.graphIds, graph.id],
         updatedAt: Date.now(),
       };
       await storage.saveGraph(graph);
-      await storage.saveAtlas(nextAtlas);
+      await storage.saveLocalAtlas(nextAtlas);
       set({
         atlas: nextAtlas,
         graphs: { ...graphs, [graph.id]: graph },

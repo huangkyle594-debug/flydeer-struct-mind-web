@@ -1,14 +1,15 @@
-import type { Atlas, Graph, GraphMeta } from '../types';
+import type { Graph, GraphMeta, WorkspaceAtlas } from '../types';
 
 /**
- * 数据读写的统一抽象。第一阶段由 LocalStorageProvider 实现；
- * 第二阶段对接后端时新增 HttpProvider（接口见 doc/02-api-design.md），上层无需改动。
+ * 工作区本地侧车：图引用与图内容存 localStorage。
+ * 图集元信息以服务端为准；此处仅缓存 graphIds / rootGraphId 便于本地编辑。
  */
 export interface StorageProvider {
-  listAtlases(): Promise<Atlas[]>;
-  getAtlas(atlasId: string): Promise<Atlas | null>;
-  saveAtlas(atlas: Atlas): Promise<void>;
-  deleteAtlas(atlasId: string): Promise<void>;
+  listLocalAtlases(): Promise<WorkspaceAtlas[]>;
+  getLocalAtlas(atlasId: string): Promise<WorkspaceAtlas | null>;
+  saveLocalAtlas(atlas: WorkspaceAtlas): Promise<void>;
+  deleteLocalAtlas(atlasId: string): Promise<void>;
+  listGraphsByAtlas(atlasId: string): Promise<Graph[]>;
 
   listGraphMetas(atlasId: string): Promise<GraphMeta[]>;
   getGraph(graphId: string): Promise<Graph | null>;
@@ -17,7 +18,31 @@ export interface StorageProvider {
 }
 
 const ATLASES_KEY = 'struct-mind:atlases';
+/** 旧 mock 种子标记；存在时说明 localStorage 里可能混有演示图集 */
+const LEGACY_SEED_KEY = 'struct-mind:seeded:v1';
 const graphKey = (id: string) => `struct-mind:graph:${id}`;
+
+/**
+ * 清理旧 mock 种子图集（authorId 形如 usr_*），避免首页把演示数据与后端列表混在一起。
+ * 用户本人的纯前端导入（authorId = 真实 userId）会保留。
+ */
+export function purgeLegacyMockAtlases(): void {
+  const raw = readJson<Partial<WorkspaceAtlas>[]>(ATLASES_KEY) ?? [];
+  const keep: Partial<WorkspaceAtlas>[] = [];
+  for (const entry of raw) {
+    const authorId = entry.authorId ?? '';
+    const isLegacyMock = authorId === 'usr_local' || authorId.startsWith('usr_');
+    if (isLegacyMock) {
+      for (const graphId of entry.graphIds ?? []) {
+        localStorage.removeItem(graphKey(graphId));
+      }
+      continue;
+    }
+    keep.push(entry);
+  }
+  localStorage.setItem(ATLASES_KEY, JSON.stringify(keep));
+  localStorage.removeItem(LEGACY_SEED_KEY);
+}
 
 function readJson<T>(key: string): T | null {
   const raw = localStorage.getItem(key);
@@ -29,59 +54,77 @@ function readJson<T>(key: string): T | null {
   }
 }
 
-/** 存量数据兼容：旧版本图集缺少作者/状态/标签字段，读取时补默认值 */
-function normalizeAtlas(raw: Partial<Atlas>): Atlas {
+/** 存量数据兼容：补齐作者/状态/标签与图引用默认值 */
+function normalizeWorkspaceAtlas(raw: Partial<WorkspaceAtlas> & { id: string }): WorkspaceAtlas {
   return {
-    authorId: 'usr_local',
-    authorName: '本地用户',
-    status: 'draft',
-    tags: [],
-    ...raw,
-  } as Atlas;
+    id: raw.id,
+    name: raw.name ?? '',
+    description: raw.description ?? '',
+    authorId: raw.authorId ?? 'usr_local',
+    authorName: raw.authorName ?? '本地用户',
+    status: raw.status ?? 'draft',
+    tags: raw.tags ?? [],
+    graphIds: raw.graphIds ?? [],
+    rootGraphId: raw.rootGraphId ?? raw.graphIds?.[0] ?? '',
+    createdAt: raw.createdAt ?? Date.now(),
+    updatedAt: raw.updatedAt ?? Date.now(),
+  };
 }
 
 class LocalStorageProvider implements StorageProvider {
-  async listAtlases(): Promise<Atlas[]> {
-    return (readJson<Partial<Atlas>[]>(ATLASES_KEY) ?? []).map(normalizeAtlas);
+  async listLocalAtlases(): Promise<WorkspaceAtlas[]> {
+    const raw = readJson<Partial<WorkspaceAtlas>[]>(ATLASES_KEY) ?? [];
+    return raw
+      .filter((a): a is Partial<WorkspaceAtlas> & { id: string } => typeof a?.id === 'string')
+      .map(normalizeWorkspaceAtlas);
   }
 
-  async getAtlas(atlasId: string): Promise<Atlas | null> {
-    const atlases = await this.listAtlases();
+  async getLocalAtlas(atlasId: string): Promise<WorkspaceAtlas | null> {
+    const atlases = await this.listLocalAtlases();
     return atlases.find((a) => a.id === atlasId) ?? null;
   }
 
-  async saveAtlas(atlas: Atlas): Promise<void> {
-    const atlases = await this.listAtlases();
+  async saveLocalAtlas(atlas: WorkspaceAtlas): Promise<void> {
+    const atlases = await this.listLocalAtlases();
     const idx = atlases.findIndex((a) => a.id === atlas.id);
     if (idx >= 0) atlases[idx] = atlas;
     else atlases.push(atlas);
     localStorage.setItem(ATLASES_KEY, JSON.stringify(atlases));
   }
 
-  async deleteAtlas(atlasId: string): Promise<void> {
-    const atlas = await this.getAtlas(atlasId);
+  async deleteLocalAtlas(atlasId: string): Promise<void> {
+    const atlas = await this.getLocalAtlas(atlasId);
     if (atlas) {
       for (const graphId of atlas.graphIds) {
         localStorage.removeItem(graphKey(graphId));
       }
     }
-    const atlases = (await this.listAtlases()).filter((a) => a.id !== atlasId);
+    const atlases = (await this.listLocalAtlases()).filter((a) => a.id !== atlasId);
     localStorage.setItem(ATLASES_KEY, JSON.stringify(atlases));
   }
 
+  async listGraphsByAtlas(atlasId: string): Promise<Graph[]> {
+    const local = await this.getLocalAtlas(atlasId);
+    if (local?.graphIds.length) {
+      const graphs: Graph[] = [];
+      for (const graphId of local.graphIds) {
+        const graph = readJson<Graph>(graphKey(graphId));
+        if (graph) graphs.push(graph);
+      }
+      return graphs;
+    }
+    // 无侧车索引时：扫描已知图（仅通过侧车 graphIds 维护，无则空）
+    return [];
+  }
+
   async listGraphMetas(atlasId: string): Promise<GraphMeta[]> {
-    const atlas = await this.getAtlas(atlasId);
-    if (!atlas) return [];
-    const metas: GraphMeta[] = [];
-    for (const graphId of atlas.graphIds) {
-      const graph = readJson<Graph>(graphKey(graphId));
-      if (!graph) continue;
+    const graphs = await this.listGraphsByAtlas(atlasId);
+    return graphs.map((graph) => {
       const { nodes, edges, viewport, ...meta } = graph;
       void edges;
       void viewport;
-      metas.push({ ...meta, nodeCount: nodes.length });
-    }
-    return metas;
+      return { ...meta, nodeCount: nodes.length };
+    });
   }
 
   async getGraph(graphId: string): Promise<Graph | null> {

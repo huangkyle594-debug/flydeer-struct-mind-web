@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { ReactFlowProvider, type XYPosition } from '@xyflow/react';
+import type { Atlas } from '../types';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { useAuthStore } from '../stores/authStore';
 import { canEditAtlas } from '../services/mockApi';
@@ -19,6 +20,8 @@ import GraphLinkModal from '../features/workspace/GraphLinkModal';
 export default function WorkspacePage() {
   const { atlasId } = useParams<{ atlasId: string }>();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const atlasFromNav = (location.state as { atlas?: Atlas } | null)?.atlas;
 
   const atlas = useWorkspaceStore((s) => s.atlas);
   const loading = useWorkspaceStore((s) => s.loading);
@@ -39,7 +42,8 @@ export default function WorkspacePage() {
   useEffect(() => {
     if (!atlasId) return;
     let cancelled = false;
-    void loadAtlas(atlasId).then((ok) => {
+    // 首页列表/创建已带元信息；不请求 atlases/detail
+    void loadAtlas(atlasId, atlasFromNav?.id === atlasId ? atlasFromNav : undefined).then((ok) => {
       if (cancelled) return;
       setNotFound(!ok);
       if (!ok) return;

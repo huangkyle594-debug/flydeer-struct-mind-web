@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Modal from '../../components/Modal';
 
 interface AtlasFormModalProps {
@@ -7,6 +7,8 @@ interface AtlasFormModalProps {
   initialName?: string;
   initialDescription?: string;
   initialTags?: string[];
+  /** 可选标签（来自 GET /tags） */
+  availableTags?: string[];
   submitText: string;
   onClose: () => void;
   onSubmit: (name: string, description: string, tags: string[]) => void;
@@ -21,6 +23,7 @@ export default function AtlasFormModal({
   initialName = '',
   initialDescription = '',
   initialTags = [],
+  availableTags = [],
   submitText,
   onClose,
   onSubmit,
@@ -28,23 +31,35 @@ export default function AtlasFormModal({
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
   const [tags, setTags] = useState<string[]>(initialTags);
-  const [tagInput, setTagInput] = useState('');
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const tagMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
       setName(initialName);
       setDescription(initialDescription);
       setTags(initialTags);
-      setTagInput('');
+      setTagMenuOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  function addTag() {
-    const tag = tagInput.trim();
-    if (tag && !tags.includes(tag)) setTags([...tags, tag]);
-    setTagInput('');
-  }
+  useEffect(() => {
+    if (!tagMenuOpen) return;
+    const onClick = (e: MouseEvent) => {
+      if (!tagMenuRef.current?.contains(e.target as Node)) setTagMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onClick);
+    return () => window.removeEventListener('mousedown', onClick);
+  }, [tagMenuOpen]);
+
+  const unusedTags = availableTags.filter((t) => !tags.includes(t));
+  const triggerLabel =
+    unusedTags.length === 0
+      ? availableTags.length === 0
+        ? '暂无可用标签'
+        : '已选完全部标签'
+      : '选择标签';
 
   return (
     <Modal open={open} title={title} onClose={onClose}>
@@ -83,22 +98,57 @@ export default function AtlasFormModal({
           />
         </div>
         <div>
-          <label htmlFor="atlas-tags" className="mb-1 block text-sm text-fg-mute">
-            标签（回车添加）
-          </label>
-          <input
-            id="atlas-tags"
-            value={tagInput}
-            onChange={(e) => setTagInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                addTag();
-              }
-            }}
-            placeholder="例如：架构"
-            className={inputCls}
-          />
+          <span id="atlas-tags-label" className="mb-1 block text-sm text-fg-mute">
+            标签（可选）
+          </span>
+          <div ref={tagMenuRef} className="relative">
+            <button
+              id="atlas-tags"
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={tagMenuOpen}
+              aria-labelledby="atlas-tags-label"
+              disabled={unusedTags.length === 0}
+              onClick={() => setTagMenuOpen((v) => !v)}
+              className={`${inputCls} flex items-center justify-between text-left disabled:cursor-not-allowed disabled:opacity-50 ${
+                unusedTags.length === 0 ? 'text-fg-faint' : 'text-fg-mute'
+              }`}
+            >
+              <span>{triggerLabel}</span>
+              <svg
+                viewBox="0 0 16 16"
+                className={`size-4 shrink-0 text-fg-faint transition-transform ${tagMenuOpen ? 'rotate-180' : ''}`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                aria-hidden
+              >
+                <path d="M4 6l4 4 4-4" />
+              </svg>
+            </button>
+            {tagMenuOpen && unusedTags.length > 0 && (
+              <ul
+                role="listbox"
+                aria-labelledby="atlas-tags-label"
+                className="absolute inset-x-0 z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border border-line-strong bg-surface-3 py-1 shadow-lg shadow-black/40"
+              >
+                {unusedTags.map((tag) => (
+                  <li key={tag} role="option">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTags((prev) => (prev.includes(tag) ? prev : [...prev, tag]));
+                        setTagMenuOpen(false);
+                      }}
+                      className="block w-full px-3 py-1.5 text-left text-sm text-fg hover:bg-white/5"
+                    >
+                      {tag}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           {tags.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {tags.map((tag) => (

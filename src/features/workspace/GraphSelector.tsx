@@ -85,10 +85,10 @@ export default function GraphSelector() {
             </div>
           )}
 
-          <div role="listbox" aria-label="图集内的根图" className="max-h-64 overflow-y-auto">
+          <div role="listbox" aria-label="图集内的图" className="max-h-64 overflow-y-auto">
             {filtered.length === 0 ? (
               <p className="px-3 py-3 text-center text-sm text-fg-faint">
-                {rootGraphs.length === 0 ? '图集内暂无根图' : '没有匹配的图'}
+                {rootGraphs.length === 0 ? '图集内暂无图，可新建' : '没有匹配的图'}
               </p>
             ) : (
               filtered.map((graph) => {

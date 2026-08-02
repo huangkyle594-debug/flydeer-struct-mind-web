@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.cursor
+doc
+doc-plan
+*.md
+.env
+.env.*
+skills-lock.json

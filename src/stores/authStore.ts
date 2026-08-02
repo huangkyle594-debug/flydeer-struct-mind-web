@@ -1,43 +1,57 @@
 import { create } from 'zustand';
 import type { User } from '../types';
+import type { UserProfileVO } from '../types/api';
+import { getMe } from '../api/user';
+import { tokenStore } from '../lib/tokenStore';
 
-const USER_KEY = 'struct-mind:user';
+export type AuthStatus = 'initializing' | 'anonymous' | 'authenticated';
 
-function readUser(): User | null {
-  const raw = localStorage.getItem(USER_KEY);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as User;
-  } catch {
-    return null;
-  }
+function toUser(profile: UserProfileVO): User {
+  return {
+    id: String(profile.userId),
+    name: profile.name,
+    verified: profile.verified,
+    channel: profile.channel,
+  };
 }
 
 interface AuthState {
+  status: AuthStatus;
   user: User | null;
-  loginOpen: boolean;
-  openLogin: () => void;
-  closeLogin: () => void;
-  /** mock 登录：同名即同一用户，保证重新登录后仍拥有自己图集的编辑权限 */
-  login: (name: string) => void;
-  logout: () => void;
+  /** 有 token 则静默拉 me；无 token → anonymous。幂等。 */
+  bootstrap: () => Promise<void>;
 }
 
+let bootstrapped = false;
+let unsubToken: (() => void) | null = null;
+
 export const useAuthStore = create<AuthState>((set) => ({
-  user: readUser(),
-  loginOpen: false,
+  status: 'initializing',
+  user: null,
 
-  openLogin: () => set({ loginOpen: true }),
-  closeLogin: () => set({ loginOpen: false }),
+  bootstrap: async () => {
+    if (bootstrapped) return;
+    bootstrapped = true;
 
-  login: (name) => {
-    const user: User = { id: `usr_${name}`, name };
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
-    set({ user, loginOpen: false });
-  },
+    if (!unsubToken) {
+      unsubToken = tokenStore.subscribe((token) => {
+        if (token === null) {
+          set({ user: null, status: 'anonymous' });
+        }
+      });
+    }
 
-  logout: () => {
-    localStorage.removeItem(USER_KEY);
-    set({ user: null });
+    if (!tokenStore.get()) {
+      set({ user: null, status: 'anonymous' });
+      return;
+    }
+
+    try {
+      const profile = await getMe({ silent: true });
+      set({ user: toUser(profile), status: 'authenticated' });
+    } catch {
+      // 拦截器已在刷新失败时清 token
+      set({ user: null, status: 'anonymous' });
+    }
   },
 }));
