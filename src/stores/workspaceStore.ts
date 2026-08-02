@@ -203,7 +203,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       for (const graph of localGraphs) graphs[graph.id] = graph;
 
       const graphIds = local?.graphIds.filter((id) => graphs[id]) ?? Object.keys(graphs);
-      // 无「主图」概念：不自动建图；由用户自行新建。rootGraphId 仅作本地侧车兼容字段
+      // 无「主图」概念：不自动建图；由用户自行新建
       const rootGraphId =
         (local?.rootGraphId && graphs[local.rootGraphId] ? local.rootGraphId : undefined) ??
         graphIds.find((id) => graphs[id]?.parentGraphId === null) ??

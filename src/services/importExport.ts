@@ -119,11 +119,6 @@ export async function importAtlasLocal(
   };
 }
 
-/** 是否为纯前端导入的本地图集（未上云） */
-export function isLocalImportedAtlasId(atlasId: string): boolean {
-  return atlasId.startsWith('atl_');
-}
-
 /** 导入单图到指定图集：生成新 id，作为图集内的顶层图（无父图） */
 export function remapGraphImport(file: GraphExportFile, atlasId: string): Graph {
   const now = Date.now();

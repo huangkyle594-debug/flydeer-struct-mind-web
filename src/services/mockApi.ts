@@ -18,10 +18,10 @@ export {
 export type { AtlasPageParams } from '../api/structMind';
 export type { AtlasPage } from '../types';
 
-/** 编辑权限：作者本人可编辑（兼容旧本地数据 usr_local） */
+/** 编辑权限：作者本人可编辑 */
 export function canEditAtlas(atlas: Atlas, user: User | null): boolean {
   if (!user) return false;
-  return atlas.authorId === user.id || atlas.authorId === 'usr_local';
+  return atlas.authorId === user.id;
 }
 
 /** 保存单张图到本地（Graph API 未就绪） */
