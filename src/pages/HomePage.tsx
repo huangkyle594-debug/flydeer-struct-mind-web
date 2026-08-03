@@ -201,16 +201,26 @@ export default function HomePage() {
           <h1 className="font-display text-lg font-bold tracking-tight text-fg">结构导图</h1>
           <div className="ml-auto flex items-center gap-2">
             <button
+              type="button"
               onClick={() => {
-                if (ensureLogin()) setCreating(true);
+                if (!ensureLogin()) {
+                  showToast('仅限登陆态使用');
+                  return;
+                }
+                setCreating(true);
               }}
               className="rounded-md bg-accent-deep px-3.5 py-2 text-sm font-medium text-white hover:bg-accent-hover"
             >
               新建图集
             </button>
             <button
+              type="button"
               onClick={() => {
-                if (ensureLogin()) fileRef.current?.click();
+                if (!ensureLogin()) {
+                  showToast('仅限登陆态使用');
+                  return;
+                }
+                fileRef.current?.click();
               }}
               className="rounded-md border border-line-strong bg-surface-2 px-3.5 py-2 text-sm text-fg-mute hover:bg-surface-3 hover:text-fg"
             >
