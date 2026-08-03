@@ -10,6 +10,7 @@ import {
   removeAtlas,
   submitForReview,
   updateAtlasInfo,
+  type AtlasPermissionScope,
 } from '../api/structMind';
 import { isApiError } from '../lib/apiError';
 import { importAtlasLocal, isAtlasFile, readJsonFile } from '../services/importExport';
@@ -20,9 +21,15 @@ import UserMenu from '../features/auth/UserMenu';
 
 interface Filters {
   keyword: string;
-  editableOnly: boolean;
+  scope: AtlasPermissionScope;
   tags: string[];
 }
+
+const PERMISSION_OPTIONS: { value: AtlasPermissionScope; label: string }[] = [
+  { value: 'ALL', label: '全部' },
+  { value: 'CREATED', label: '我创建的' },
+  { value: 'MANAGED', label: '我管理的' },
+];
 
 function errorMessage(err: unknown, fallback: string): string {
   if (isApiError(err)) return err.message || fallback;
@@ -36,7 +43,7 @@ export default function HomePage() {
   const status = useAuthStore((s) => s.status);
 
   const [keywordInput, setKeywordInput] = useState('');
-  const [filters, setFilters] = useState<Filters>({ keyword: '', editableOnly: false, tags: [] });
+  const [filters, setFilters] = useState<Filters>({ keyword: '', scope: 'ALL', tags: [] });
   const [allTags, setAllTags] = useState<string[]>([]);
 
   const [items, setItems] = useState<AtlasListEntry[]>([]);
@@ -66,7 +73,7 @@ export default function HomePage() {
     try {
       const res = await fetchAtlasPage({
         keyword: f.keyword || undefined,
-        editable: f.editableOnly || undefined,
+        scope: f.scope,
         tags: f.tags.length ? f.tags : undefined,
         page: targetPage,
         pageSize: 10,
@@ -96,10 +103,12 @@ export default function HomePage() {
       .catch((err) => showToast(errorMessage(err, '加载标签失败')));
   }, []);
 
-  // 退出登录后"可编辑"筛选失效，自动复位
+  // 确认匿名后，权限筛选复位为「全部」（initializing 期间不复位，避免误伤）
   useEffect(() => {
-    if (!user) setFilters((f) => (f.editableOnly ? { ...f, editableOnly: false } : f));
-  }, [user]);
+    if (status === 'anonymous') {
+      setFilters((f) => (f.scope !== 'ALL' ? { ...f, scope: 'ALL' } : f));
+    }
+  }, [status]);
 
   // 无限滚动：哨兵进入视口且还有下一页时加载
   useEffect(() => {
@@ -117,7 +126,7 @@ export default function HomePage() {
     return () => observer.disconnect();
   }, [page, hasMore, loading, filters, loadPage]);
 
-  /** 未登录静默忽略，不弹窗、不跳转 */
+  /** 未登录静默忽略，不弹窗、不跳转（新建/导入） */
   function ensureLogin(): boolean {
     return status === 'authenticated' && user !== null;
   }
@@ -129,15 +138,18 @@ export default function HomePage() {
     }));
   }
 
-  function setEditableOnly(value: boolean) {
-    if (value && !ensureLogin()) return;
-    setFilters((f) => ({ ...f, editableOnly: value }));
+  function setPermissionScope(scope: AtlasPermissionScope) {
+    if (scope !== 'ALL' && !ensureLogin()) {
+      showToast('仅限登陆态使用');
+      return;
+    }
+    setFilters((f) => (f.scope === scope ? f : { ...f, scope }));
   }
 
   async function handleImportFile(file: File) {
     setImportError('');
     if (!ensureLogin() || !user) {
-      setImportError('请先登录后再导入图集。');
+      setImportError('仅限登陆态使用');
       return;
     }
     try {
@@ -221,7 +233,7 @@ export default function HomePage() {
       </header>
 
       <main className="mx-auto max-w-5xl px-6 py-6">
-        {/* 筛选区：关键词回车、切换可编辑、点选标签 任一变化即重新搜索 */}
+        {/* 筛选区：关键词回车、权限单选、点选标签 任一变化即重新搜索 */}
         <section className="mb-6 space-y-3 rounded-xl border border-line bg-surface-1 p-4">
           <div className="flex items-center gap-3">
             <label htmlFor="home-keyword" className={filterLabel}>
@@ -240,19 +252,17 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className={filterLabel}>可编辑</span>
-            <div role="radiogroup" aria-label="仅看可编辑" className="flex rounded-lg border border-line bg-surface-0 p-0.5">
-              {[
-                { value: true, label: '是' },
-                { value: false, label: '否' },
-              ].map((opt) => (
+            <span className={filterLabel}>权限</span>
+            <div role="radiogroup" aria-label="权限" className="flex rounded-lg border border-line bg-surface-0 p-0.5">
+              {PERMISSION_OPTIONS.map((opt) => (
                 <button
-                  key={opt.label}
+                  key={opt.value}
+                  type="button"
                   role="radio"
-                  aria-checked={filters.editableOnly === opt.value}
-                  onClick={() => setEditableOnly(opt.value)}
+                  aria-checked={filters.scope === opt.value}
+                  onClick={() => setPermissionScope(opt.value)}
                   className={`rounded-md px-3.5 py-0.5 text-sm transition-colors ${
-                    filters.editableOnly === opt.value
+                    filters.scope === opt.value
                       ? 'bg-surface-3 font-medium text-accent'
                       : 'text-fg-mute hover:text-fg'
                   }`}
@@ -297,7 +307,7 @@ export default function HomePage() {
         {items.length === 0 && !loading ? (
           <div className="rounded-xl border border-dashed border-line-strong px-6 py-16 text-center">
             <p className="text-sm text-fg-mute">
-              {filters.keyword || filters.tags.length > 0 || filters.editableOnly
+              {filters.keyword || filters.tags.length > 0 || filters.scope !== 'ALL'
                 ? '没有符合条件的图集。'
                 : '还没有图集。在首页登录后可新建，开始搭建你的结构化思维导图。'}
             </p>

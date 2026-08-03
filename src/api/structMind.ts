@@ -28,9 +28,13 @@ function atlasIdBody(atlasId: string): number {
   return n;
 }
 
+/** 列表权限筛选：全部 | 我创建的 | 我管理的 */
+export type AtlasPermissionScope = 'ALL' | 'CREATED' | 'MANAGED';
+
 export interface AtlasPageParams {
   keyword?: string;
-  editable?: boolean;
+  /** 权限范围；`ALL` 或不传 = 默认可见范围 */
+  scope?: AtlasPermissionScope;
   tags?: string[];
   page?: number;
   pageSize?: number;
@@ -38,9 +42,10 @@ export interface AtlasPageParams {
 
 /** POST /atlases/query */
 export async function fetchAtlasPage(params: AtlasPageParams): Promise<AtlasPage> {
+  const scope = params.scope && params.scope !== 'ALL' ? params.scope : undefined;
   const data = await apiPost<AtlasPageVO>(`${BASE}/atlases/query`, {
     keyword: params.keyword || undefined,
-    editable: params.editable || undefined,
+    scope,
     tags: params.tags?.length ? params.tags : undefined,
     page: params.page ?? 1,
     pageSize: params.pageSize ?? 10,
