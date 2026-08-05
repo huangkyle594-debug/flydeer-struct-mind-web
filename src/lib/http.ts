@@ -13,7 +13,7 @@ declare module 'axios' {
 }
 
 /**
- * 统一 axios 实例：用户 me 与业务 /api/struct-mind/v1 共用。
+ * 统一 axios 实例：用户 me 与业务 /api/v1/struct-mind 共用。
  * 路径写全 /api/...（vite 代理不 rewrite），refresh cookie Path 依赖路径原样。
  */
 export const http = axios.create({

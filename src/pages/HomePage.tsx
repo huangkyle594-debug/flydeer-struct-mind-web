@@ -126,9 +126,22 @@ export default function HomePage() {
     return () => observer.disconnect();
   }, [page, hasMore, loading, filters, loadPage]);
 
-  /** 未登录静默忽略，不弹窗、不跳转（新建/导入） */
+  /** 未登录 → false；写操作另需 ensureVerified */
   function ensureLogin(): boolean {
     return status === 'authenticated' && user !== null;
+  }
+
+  /** 写操作（创建/更新/提交审核/删除）需已实名 */
+  function ensureVerified(): boolean {
+    if (!ensureLogin()) {
+      showToast('仅限登陆态使用');
+      return false;
+    }
+    if (!user!.verified) {
+      showToast('请先完成实名后再操作');
+      return false;
+    }
+    return true;
   }
 
   function toggleTag(tag: string) {
@@ -167,6 +180,7 @@ export default function HomePage() {
   }
 
   async function handlePublish(item: AtlasListEntry) {
+    if (!ensureVerified()) return;
     try {
       await submitForReview(item.id);
       showToast('已提交审核，审核通过后将对所有人可见');
@@ -177,6 +191,7 @@ export default function HomePage() {
   }
 
   async function handleDelete(item: AtlasListEntry) {
+    if (!ensureVerified()) return;
     if (!window.confirm(`删除图集「${item.name}」？此操作不可恢复。`)) {
       return;
     }
@@ -203,10 +218,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => {
-                if (!ensureLogin()) {
-                  showToast('仅限登陆态使用');
-                  return;
-                }
+                if (!ensureVerified()) return;
                 setCreating(true);
               }}
               className="rounded-md bg-accent-deep px-3.5 py-2 text-sm font-medium text-white hover:bg-accent-hover"
@@ -350,6 +362,7 @@ export default function HomePage() {
         onClose={() => setCreating(false)}
         onSubmit={(name, description, tags) => {
           setCreating(false);
+          if (!ensureVerified()) return;
           void createAtlas({ name, description, tags })
             .then((atlas) => navigate(`/atlas/${atlas.id}?mode=edit`, { state: { atlas } }))
             .catch((err) => showToast(errorMessage(err, '创建失败')));
@@ -369,6 +382,7 @@ export default function HomePage() {
           const target = editingInfo;
           setEditingInfo(null);
           if (!target) return;
+          if (!ensureVerified()) return;
           void updateAtlasInfo(target.id, { name, description, tags })
             .then(() => loadPage(1, filters))
             .catch((err) => showToast(errorMessage(err, '保存失败')));
