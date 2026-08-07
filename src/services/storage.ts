@@ -39,7 +39,7 @@ function readAtlasIndex(): WorkspaceAtlas[] {
       description: raw.description ?? '',
       authorId: raw.authorId ?? '',
       authorName: raw.authorName ?? '',
-      status: raw.status ?? 'draft',
+      status: raw.status ?? 'DRAFT',
       tags: raw.tags ?? [],
       graphIds: raw.graphIds ?? [],
       rootGraphId: raw.rootGraphId ?? '',

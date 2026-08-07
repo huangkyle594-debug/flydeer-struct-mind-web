@@ -79,7 +79,7 @@ export function remapAtlasImport(file: AtlasExportFile): { atlas: WorkspaceAtlas
     description: file.atlas.description ?? '',
     authorId: file.atlas.authorId,
     authorName: file.atlas.authorName,
-    status: 'draft',
+    status: 'DRAFT',
     tags: file.atlas.tags ?? [],
     graphIds: graphs.map((g) => g.id),
     rootGraphId: (prevRoot ? idMap.get(prevRoot) : undefined) ?? graphs[0]?.id ?? '',
@@ -100,7 +100,7 @@ export async function importAtlasLocal(
     ...atlas,
     authorId: user.id,
     authorName: user.name,
-    status: 'draft',
+    status: 'DRAFT',
   };
 
   for (const graph of graphs) await storage.saveGraph(graph);

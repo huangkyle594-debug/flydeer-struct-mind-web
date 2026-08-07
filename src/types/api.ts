@@ -21,27 +21,26 @@ export type UserProfileVO = {
   phone: string | null;
 };
 
-export type AtlasStatusVO = 'draft' | 'pending' | 'published';
+export type AtlasStatusVO = 'DRAFT' | 'PENDING' | 'PUBLISHED';
 
 /** 图集 VO（不含下属图信息） */
 export type AtlasVO = {
-  id: string;
+  id: number;
   name: string;
   description: string;
-  authorId: string;
+  authorId: number;
   authorName: string;
   status: AtlasStatusVO;
   tags: string[];
   createdAt: number;
   updatedAt: number;
-};
-
-export type AtlasListItemVO = AtlasVO & {
   editable: boolean;
 };
 
 export type AtlasPageVO = {
-  items: AtlasListItemVO[];
+  list: AtlasVO[];
   hasMore: boolean;
   total: number;
+  page?: number;
+  pageSize?: number;
 };

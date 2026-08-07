@@ -192,7 +192,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
             description: '',
             authorId: '',
             authorName: '',
-            status: 'draft',
+            status: 'DRAFT',
             tags: [],
             createdAt: Date.now(),
             updatedAt: Date.now(),

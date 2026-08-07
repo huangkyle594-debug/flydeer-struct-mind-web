@@ -29,8 +29,8 @@ export interface User {
   channel?: 'PHONE' | 'GITEE' | 'GITHUB';
 }
 
-/** 图集状态：自动流转 草稿 → (发布) 待审核 → (后端审核) 已发布 */
-export type AtlasStatus = 'draft' | 'pending' | 'published';
+/** 图集状态：DRAFT → PENDING → PUBLISHED（服务端流转） */
+export type AtlasStatus = 'DRAFT' | 'PENDING' | 'PUBLISHED';
 
 /** 图集元信息（对齐后端 AtlasVO，不含下属图） */
 export interface Atlas {

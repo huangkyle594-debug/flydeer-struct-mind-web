@@ -12,9 +12,9 @@ interface AtlasListItemProps {
 }
 
 const STATUS_STYLE: Record<AtlasStatus, { label: string; cls: string }> = {
-  draft: { label: '草稿', cls: 'border-line-strong bg-surface-1 text-fg-mute' },
-  pending: { label: '待审核', cls: 'border-amber-400/30 bg-amber-400/10 text-amber-400' },
-  published: { label: '已发布', cls: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-400' },
+  DRAFT: { label: '草稿', cls: 'border-line-strong bg-surface-1 text-fg-mute' },
+  PENDING: { label: '待审核', cls: 'border-amber-400/30 bg-amber-400/10 text-amber-400' },
+  PUBLISHED: { label: '已发布', cls: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-400' },
 };
 
 export default function AtlasListItem({
@@ -37,7 +37,7 @@ export default function AtlasListItem({
         <div className="flex items-center gap-2">
           <h3 className="font-display truncate text-base font-semibold text-fg">{item.name}</h3>
           <span className="shrink-0 text-xs text-fg-mute">@{item.authorName}</span>
-          {(item.editable || item.status !== 'published') && (
+          {(item.editable || item.status !== 'PUBLISHED') && (
             <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] ${status.cls}`}>
               {status.label}
             </span>
@@ -73,7 +73,7 @@ export default function AtlasListItem({
               className="ml-auto flex shrink-0 items-center gap-1"
               onClick={(e) => e.stopPropagation()}
             >
-              {item.status === 'draft' && (
+              {item.status === 'DRAFT' && (
                 <button
                   onClick={() => setPublishOpen(true)}
                   className={`${actionBtn} bg-accent-deep font-medium text-white hover:bg-accent-hover`}

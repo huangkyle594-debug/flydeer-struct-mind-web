@@ -26,7 +26,7 @@ interface Filters {
 }
 
 const PERMISSION_OPTIONS: { value: AtlasPermissionScope; label: string }[] = [
-  { value: 'ALL', label: '全部' },
+  { value: 'PUBLISHED', label: '全部' },
   { value: 'CREATED', label: '我创建的' },
   { value: 'MANAGED', label: '我管理的' },
 ];
@@ -43,7 +43,7 @@ export default function HomePage() {
   const status = useAuthStore((s) => s.status);
 
   const [keywordInput, setKeywordInput] = useState('');
-  const [filters, setFilters] = useState<Filters>({ keyword: '', scope: 'ALL', tags: [] });
+  const [filters, setFilters] = useState<Filters>({ keyword: '', scope: 'PUBLISHED', tags: [] });
   const [allTags, setAllTags] = useState<string[]>([]);
 
   const [items, setItems] = useState<AtlasListEntry[]>([]);
@@ -106,7 +106,7 @@ export default function HomePage() {
   // 确认匿名后，权限筛选复位为「全部」（initializing 期间不复位，避免误伤）
   useEffect(() => {
     if (status === 'anonymous') {
-      setFilters((f) => (f.scope !== 'ALL' ? { ...f, scope: 'ALL' } : f));
+      setFilters((f) => (f.scope !== 'PUBLISHED' ? { ...f, scope: 'PUBLISHED' } : f));
     }
   }, [status]);
 
@@ -152,7 +152,7 @@ export default function HomePage() {
   }
 
   function setPermissionScope(scope: AtlasPermissionScope) {
-    if (scope !== 'ALL' && !ensureLogin()) {
+    if (scope !== 'PUBLISHED' && !ensureLogin()) {
       showToast('仅限登陆态使用');
       return;
     }
@@ -329,7 +329,7 @@ export default function HomePage() {
         {items.length === 0 && !loading ? (
           <div className="rounded-xl border border-dashed border-line-strong px-6 py-16 text-center">
             <p className="text-sm text-fg-mute">
-              {filters.keyword || filters.tags.length > 0 || filters.scope !== 'ALL'
+              {filters.keyword || filters.tags.length > 0 || filters.scope !== 'PUBLISHED'
                 ? '没有符合条件的图集。'
                 : '还没有图集。在首页登录后可新建，开始搭建你的结构化思维导图。'}
             </p>

@@ -42,7 +42,7 @@ export default function WorkspacePage() {
   useEffect(() => {
     if (!atlasId) return;
     let cancelled = false;
-    // 首页列表/创建已带元信息；不请求 atlases/detail
+    // 首页列表/创建已带元信息；无 atlases/detail 接口
     void loadAtlas(atlasId, atlasFromNav?.id === atlasId ? atlasFromNav : undefined).then((ok) => {
       if (cancelled) return;
       setNotFound(!ok);
