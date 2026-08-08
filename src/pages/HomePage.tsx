@@ -26,7 +26,7 @@ interface Filters {
 }
 
 const PERMISSION_OPTIONS: { value: AtlasPermissionScope; label: string }[] = [
-  { value: 'PUBLISHED', label: '全部' },
+  { value: 'PUBLISHED', label: '已发布' },
   { value: 'CREATED', label: '我创建的' },
   { value: 'MANAGED', label: '我管理的' },
 ];
@@ -103,7 +103,7 @@ export default function HomePage() {
       .catch((err) => showToast(errorMessage(err, '加载标签失败')));
   }, []);
 
-  // 确认匿名后，权限筛选复位为「全部」（initializing 期间不复位，避免误伤）
+  // 确认匿名后，权限筛选复位为「已发布」（initializing 期间不复位，避免误伤）
   useEffect(() => {
     if (status === 'anonymous') {
       setFilters((f) => (f.scope !== 'PUBLISHED' ? { ...f, scope: 'PUBLISHED' } : f));

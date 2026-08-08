@@ -9,10 +9,30 @@ import {
   type Viewport,
   type XYPosition,
 } from '@xyflow/react';
-import type { Atlas, Graph, MindNode, MindNodeType, WorkMode, WorkspaceAtlas } from '../types';
+import type {
+  Atlas,
+  AtlasListEntry,
+  Graph,
+  MindCellData,
+  MindNode,
+  NodeRef,
+  NodeTemplate,
+  StyleDict,
+  WorkMode,
+  WorkspaceAtlas,
+} from '../types';
 import { storage } from '../services/storage';
-import { saveGraphToServer, saveGraphsToServer } from '../services/mockApi';
+import {
+  fetchAtlasDetail,
+  listGraphsForAtlas,
+  loadGraphContent,
+  saveGraphToServer,
+  saveGraphsToServer,
+} from '../services/mockApi';
+import { ApiError } from '../lib/apiError';
 import { genId } from '../utils/id';
+import { getShape } from '../flow/shapes';
+import { isSafeHref } from '../utils/url';
 
 const SAVE_DEBOUNCE_MS = 400;
 const NOTICE_MS = 2500;
@@ -36,6 +56,11 @@ export interface PendingDelete {
   dirtyIds: string[];
 }
 
+export interface NavHistoryEntry {
+  graphId: string;
+  nodeId: string | null;
+}
+
 interface WorkspaceState {
   atlas: WorkspaceAtlas | null;
   graphs: Record<string, Graph>;
@@ -52,9 +77,11 @@ interface WorkspaceState {
   saveNotice: string | null;
   pendingClose: PendingClose | null;
   pendingDelete: PendingDelete | null;
+  /** 指向跳转的浏览历史，用于「← 返回」 */
+  navHistory: NavHistoryEntry[];
 
-  /** 打开工作区：用列表/创建结果传入的元信息，不请求图集详情 */
-  loadAtlas: (atlasId: string, meta?: Atlas) => Promise<boolean>;
+  /** 打开工作区：拉取 atlases/detail 判定 editable；图内容仍走图服务/本地 */
+  loadAtlas: (atlasId: string, meta?: Atlas | AtlasListEntry) => Promise<boolean>;
   reset: () => void;
   openGraph: (graphId: string) => void;
   setActiveGraph: (graphId: string) => void;
@@ -86,14 +113,30 @@ interface WorkspaceState {
   onNodesChange: (changes: NodeChange<MindNode>[]) => void;
   onEdgesChange: (changes: EdgeChange[]) => void;
   onConnect: (connection: Connection) => void;
-  addNode: (
-    type: MindNodeType,
-    position: XYPosition,
-    opts?: { graphId?: string; label?: string },
-  ) => void;
-  updateNodeData: (nodeId: string, patch: Record<string, unknown>) => void;
+  addNode: (template: NodeTemplate, position: XYPosition) => void;
+  updateNodeData: (nodeId: string, patch: Partial<MindCellData>) => void;
+  updateNodeStyle: (nodeId: string, patch: StyleDict) => void;
+  setNodeRef: (nodeId: string, ref: NodeRef) => void;
+  clearNodeRef: (nodeId: string) => void;
+  followRef: (ref: NodeRef) => Promise<void>;
+  goBackNav: () => void;
   deleteNode: (nodeId: string) => void;
   setViewport: (viewport: Viewport) => void;
+}
+
+function isServerAtlasId(atlasId: string): boolean {
+  return Number.isFinite(Number(atlasId));
+}
+
+/** detail 明确表示不可见 / 不存在 */
+function isAtlasDetailDenied(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  return (
+    err.httpStatus === 403 ||
+    err.httpStatus === 404 ||
+    err.code === 40300 ||
+    err.code === 40400
+  );
 }
 
 function scheduleSave(graphId: string, getGraph: () => Graph | undefined) {
@@ -113,6 +156,30 @@ function omitKeys(record: Record<string, true>, keys: string[]): Record<string, 
   const next = { ...record };
   for (const key of keys) delete next[key];
   return next;
+}
+
+function createCellFromTemplate(template: NodeTemplate, position: XYPosition): MindNode {
+  const shape = getShape(template.shape);
+  const size = template.defaultSize ?? shape.defaultSize;
+  const style: StyleDict = {
+    shape: shape.name,
+    ...shape.defaultStyle,
+    ...template.defaultStyle,
+  };
+  const data: MindCellData = {
+    label: template.label ?? shape.title,
+    description: '',
+    style,
+    ...(template.subgraphId ? { subgraphId: template.subgraphId } : {}),
+  };
+  return {
+    id: genId('nod'),
+    type: 'cell',
+    position,
+    width: size.w,
+    height: size.h,
+    data,
+  };
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
@@ -154,6 +221,61 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     noticeTimer = setTimeout(() => set({ saveNotice: null }), NOTICE_MS);
   }
 
+  /** 按目录打开目标图并定位节点（内部指向） */
+  async function ensureGraphLoaded(graphId: string): Promise<Graph | null> {
+    const current = get().graphs[graphId];
+    if (!current) return null;
+    if (current.loaded !== false) return current;
+    const full = await loadGraphContent(graphId);
+    if (!full) return null;
+    const next = { ...full, loaded: true };
+    set({ graphs: { ...get().graphs, [graphId]: next } });
+    return next;
+  }
+
+  async function jumpToNodeRef(ref: Extract<NodeRef, { kind: 'node' }>, pushHistory: boolean) {
+    const { graphs, atlas, activeGraphId, selectedNodeId, navHistory } = get();
+
+    if (pushHistory && activeGraphId) {
+      set({
+        navHistory: [...navHistory, { graphId: activeGraphId, nodeId: selectedNodeId }],
+      });
+    }
+
+    const targetMeta = graphs[ref.graphId];
+    if (!targetMeta) {
+      showNotice('目标图不存在');
+      return;
+    }
+    if (atlas && targetMeta.atlasId !== atlas.id) {
+      showNotice('目标不在当前图集');
+      return;
+    }
+
+    const target = await ensureGraphLoaded(ref.graphId);
+    if (!target) {
+      showNotice('目标图不存在');
+      return;
+    }
+
+    const path = getGraphPath(get().graphs, ref.graphId);
+    const rootId = path[0]?.id ?? ref.graphId;
+    const nextOpen = get().openGraphIds.includes(rootId)
+      ? get().openGraphIds
+      : [...get().openGraphIds, rootId];
+
+    const nodeExists = Boolean(ref.nodeId) && target.nodes.some((n) => n.id === ref.nodeId);
+    set({
+      openGraphIds: nextOpen,
+      activeGraphId: ref.graphId,
+      selectedNodeId: nodeExists ? ref.nodeId : null,
+    });
+
+    if (ref.nodeId && !nodeExists) {
+      showNotice('目标节点不存在');
+    }
+  }
+
   return {
     atlas: null,
     graphs: {},
@@ -168,39 +290,75 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     saveNotice: null,
     pendingClose: null,
     pendingDelete: null,
+    navHistory: [],
 
     loadAtlas: async (atlasId, meta) => {
       set({ loading: true });
 
       const local = await storage.getLocalAtlas(atlasId);
-      // 列表/创建传入优先；刷新页时回退本地缓存；再不行用占位元信息（不请求 detail）
-      const baseMeta: Atlas = meta ?? (local
-        ? {
-            id: local.id,
-            name: local.name,
-            description: local.description,
-            authorId: local.authorId,
-            authorName: local.authorName,
-            status: local.status,
-            tags: local.tags,
-            createdAt: local.createdAt,
-            updatedAt: local.updatedAt,
+
+      let detail: AtlasListEntry | null = null;
+      if (isServerAtlasId(atlasId)) {
+        try {
+          detail = await fetchAtlasDetail(atlasId);
+        } catch (err) {
+          if (isAtlasDetailDenied(err)) {
+            set({ loading: false });
+            return false;
           }
-        : {
-            id: atlasId,
-            name: '',
-            description: '',
-            authorId: '',
-            authorName: '',
-            status: 'DRAFT',
-            tags: [],
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          });
+          // 网络等异常：回退导航态 / 本地缓存，editable 偏保守
+        }
+      }
+
+      const navEntry = meta && 'editable' in meta ? (meta as AtlasListEntry) : null;
+      const baseMeta: Atlas = detail ??
+        meta ??
+        (local
+          ? {
+              id: local.id,
+              name: local.name,
+              description: local.description,
+              authorId: local.authorId,
+              authorName: local.authorName,
+              status: local.status,
+              tags: local.tags,
+              createdAt: local.createdAt,
+              updatedAt: local.updatedAt,
+            }
+          : {
+              id: atlasId,
+              name: '',
+              description: '',
+              authorId: '',
+              authorName: '',
+              status: 'DRAFT',
+              tags: [],
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            });
+
+      // 权限以 detail 为准；无 detail 时用列表带入的 editable；本地纯导入图集用本地侧车
+      const editable =
+        detail?.editable ?? navEntry?.editable ?? local?.editable ?? false;
 
       const graphs: Record<string, Graph> = {};
+      // 优先图服务元信息；失败时 listGraphsForAtlas 会回退本地
+      const listed = await listGraphsForAtlas(atlasId);
+      for (const graph of listed) {
+        graphs[graph.id] = graph;
+      }
+      // 本地草稿覆盖同 id 的服务端元信息占位
       const localGraphs = await storage.listGraphsByAtlas(atlasId);
-      for (const graph of localGraphs) graphs[graph.id] = graph;
+      for (const graph of localGraphs) {
+        const existing = graphs[graph.id];
+        if (!existing || existing.loaded === false) {
+          graphs[graph.id] = {
+            ...graph,
+            loaded: true,
+            rev: graph.rev ?? existing?.rev ?? 0,
+          };
+        }
+      }
 
       const graphIds = local?.graphIds.filter((id) => graphs[id]) ?? Object.keys(graphs);
       // 无「主图」概念：不自动建图；由用户自行新建
@@ -215,6 +373,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         id: atlasId,
         graphIds,
         rootGraphId,
+        editable,
       };
       await storage.saveLocalAtlas(atlas);
 
@@ -227,6 +386,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         dirtyGraphIds: {},
         pendingClose: null,
         pendingDelete: null,
+        navHistory: [],
         loading: false,
       });
       return true;
@@ -245,6 +405,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         saveNotice: null,
         pendingClose: null,
         pendingDelete: null,
+        navHistory: [],
         loading: true,
       }),
 
@@ -258,6 +419,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         activeGraphId: graphId,
         selectedNodeId: null,
       });
+      // 懒加载：仅元信息时拉取完整内容
+      if (graphs[graphId].loaded === false) {
+        void ensureGraphLoaded(graphId);
+      }
     },
 
     setActiveGraph: (graphId) => {
@@ -292,20 +457,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     confirmCloseSave: async () => {
-      const { pendingClose, graphs, dirtyGraphIds } = get();
+      const { pendingClose, graphs } = get();
       if (!pendingClose) return;
       const toSave = pendingClose.dirtyIds
         .map((id) => graphs[id])
         .filter((g): g is Graph => Boolean(g));
       set({ saving: true });
       try {
-        await saveGraphsToServer(toSave);
+        const savedList = await saveGraphsToServer(toSave);
+        const nextGraphs = { ...get().graphs };
+        for (const saved of savedList) {
+          nextGraphs[saved.id] = { ...saved, loaded: true };
+        }
+        set({
+          graphs: nextGraphs,
+          dirtyGraphIds: omitKeys(get().dirtyGraphIds, pendingClose.dirtyIds),
+          pendingClose: null,
+        });
+        closeGraphs(pendingClose.graphIds);
+        showNotice(`已保存 ${savedList.length} 张图`);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '保存失败');
+        set({ pendingClose: null });
       } finally {
         set({ saving: false });
       }
-      set({ dirtyGraphIds: omitKeys(dirtyGraphIds, pendingClose.dirtyIds), pendingClose: null });
-      closeGraphs(pendingClose.graphIds);
-      showNotice(`已保存 ${toSave.length} 张图`);
     },
 
     confirmCloseDiscard: () => {
@@ -337,13 +513,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const targetId = pendingDelete.graphIds[0];
       const parentId = graphs[targetId]?.parentGraphId ?? null;
 
-      // 清理其它图中指向被删图的图节点
+      // 清理其它图中指向被删图的子图入口节点
       const nextGraphs: Record<string, Graph> = {};
       const touchedIds: string[] = [];
       for (const [id, graph] of Object.entries(graphs)) {
         if (removing.has(id)) continue;
         const cleanedNodes = graph.nodes.filter(
-          (n) => !(n.type === 'graph' && removing.has(n.data.graphId)),
+          (n) => !(n.data.subgraphId && removing.has(n.data.subgraphId)),
         );
         if (cleanedNodes.length === graph.nodes.length) {
           nextGraphs[id] = graph;
@@ -418,18 +594,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     cancelDelete: () => set({ pendingDelete: null }),
 
     saveActiveGraph: async () => {
-      const { activeGraphId, graphs, dirtyGraphIds, saving } = get();
+      const { activeGraphId, graphs, saving } = get();
       if (!activeGraphId || saving) return;
       const graph = graphs[activeGraphId];
       if (!graph) return;
       set({ saving: true });
       try {
-        await saveGraphToServer(graph);
+        const saved = await saveGraphToServer(graph);
+        if (saved) {
+          set({
+            graphs: { ...get().graphs, [saved.id]: { ...saved, loaded: true } },
+            dirtyGraphIds: omitKeys(get().dirtyGraphIds, [activeGraphId]),
+          });
+        } else {
+          set({ dirtyGraphIds: omitKeys(get().dirtyGraphIds, [activeGraphId]) });
+        }
+        showNotice(`已保存「${graph.name}」`);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '保存失败');
       } finally {
         set({ saving: false });
       }
-      set({ dirtyGraphIds: omitKeys(dirtyGraphIds, [activeGraphId]) });
-      showNotice(`已保存「${graph.name}」`);
     },
 
     saveAllDirty: async () => {
@@ -440,12 +625,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       if (toSave.length === 0) return;
       set({ saving: true });
       try {
-        await saveGraphsToServer(toSave);
+        const savedList = await saveGraphsToServer(toSave);
+        const nextGraphs = { ...get().graphs };
+        for (const saved of savedList) {
+          nextGraphs[saved.id] = { ...saved, loaded: true };
+        }
+        set({
+          graphs: nextGraphs,
+          dirtyGraphIds: omitKeys(get().dirtyGraphIds, ids),
+        });
+        showNotice(`已保存 ${toSave.length} 张图`);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : '保存失败');
       } finally {
         set({ saving: false });
       }
-      set({ dirtyGraphIds: omitKeys(get().dirtyGraphIds, ids) });
-      showNotice(`已保存 ${toSave.length} 张图`);
     },
 
     createGraph: async (name, parentGraphId) => {
@@ -459,6 +653,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         parentGraphId,
         nodes: [],
         edges: [],
+        rev: 0,
+        loaded: true,
         createdAt: now,
         updatedAt: now,
       };
@@ -486,11 +682,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         graphIds: [...atlas.graphIds, graph.id],
         updatedAt: Date.now(),
       };
-      await storage.saveGraph(graph);
+      const withFlags: Graph = { ...graph, loaded: true, rev: graph.rev ?? 0 };
+      await storage.saveGraph(withFlags);
       await storage.saveLocalAtlas(nextAtlas);
       set({
         atlas: nextAtlas,
-        graphs: { ...graphs, [graph.id]: graph },
+        graphs: { ...graphs, [graph.id]: withFlags },
         openGraphIds: [...openGraphIds, graph.id],
         activeGraphId: graph.id,
         selectedNodeId: null,
@@ -513,21 +710,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     onConnect: (connection) =>
       mutateActiveGraph((graph) => ({ edges: addEdge(connection, graph.edges) })),
 
-    addNode: (type, position, opts) => {
-      const node: MindNode =
-        type === 'graph'
-          ? {
-              id: genId('nod'),
-              type: 'graph',
-              position,
-              data: { label: opts?.label ?? '子图', description: '', graphId: opts?.graphId ?? '' },
-            }
-          : {
-              id: genId('nod'),
-              type: 'basic',
-              position,
-              data: { label: opts?.label ?? '新节点', description: '' },
-            };
+    addNode: (template, position) => {
+      const node = createCellFromTemplate(template, position);
       mutateActiveGraph((graph) => ({ nodes: [...graph.nodes, node] }));
       set({ selectedNodeId: node.id });
     },
@@ -535,9 +719,60 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     updateNodeData: (nodeId, patch) =>
       mutateActiveGraph((graph) => ({
         nodes: graph.nodes.map((n) =>
-          n.id === nodeId ? ({ ...n, data: { ...n.data, ...patch } } as MindNode) : n,
+          n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n,
         ),
       })),
+
+    updateNodeStyle: (nodeId, patch) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) =>
+          n.id === nodeId
+            ? { ...n, data: { ...n.data, style: { ...n.data.style, ...patch } } }
+            : n,
+        ),
+      })),
+
+    setNodeRef: (nodeId, ref) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, ref } } : n,
+        ),
+      })),
+
+    clearNodeRef: (nodeId) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId) return n;
+          const { ref: _removed, ...rest } = n.data;
+          void _removed;
+          return { ...n, data: rest };
+        }),
+      })),
+
+    followRef: async (ref) => {
+      if (ref.kind === 'url') {
+        if (!isSafeHref(ref.href)) {
+          showNotice('不安全的链接，已拦截');
+          return;
+        }
+        window.open(ref.href, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      await jumpToNodeRef(ref, true);
+    },
+
+    goBackNav: () => {
+      const { navHistory } = get();
+      if (navHistory.length === 0) return;
+      const prev = navHistory[navHistory.length - 1];
+      set({ navHistory: navHistory.slice(0, -1) });
+      void jumpToNodeRef(
+        { kind: 'node', graphId: prev.graphId, nodeId: prev.nodeId ?? '' },
+        false,
+      ).then(() => {
+        if (prev.nodeId) set({ selectedNodeId: prev.nodeId });
+      });
+    },
 
     deleteNode: (nodeId) => {
       mutateActiveGraph((graph) => ({

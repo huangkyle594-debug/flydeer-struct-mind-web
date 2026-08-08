@@ -9,10 +9,10 @@ import {
   type NodeMouseHandler,
   type XYPosition,
 } from '@xyflow/react';
-import type { MindNode } from '../../types';
+import type { MindNode, NodeTemplate } from '../../types';
 import { nodeTypes } from '../../flow/nodeTypes';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { NODE_DRAG_MIME } from './NodePalette';
+import { NODE_DRAG_MIME, type DragPayload } from './NodePalette';
 
 interface CanvasAreaProps {
   onRequestGraphNode: (position: XYPosition) => void;
@@ -40,22 +40,38 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
     [selectNode],
   );
 
-  /** 双击图节点跳转进入子图（浏览/编辑模式均可） */
+  /** 双击：有 subgraphId 则进入子图；编辑模式下其余就地选中（inline 编辑第二期） */
   const onNodeDoubleClick = useCallback<NodeMouseHandler<MindNode>>(
     (_, node) => {
-      if (node.type === 'graph' && node.data.graphId) openGraph(node.data.graphId);
+      if (node.data.subgraphId) openGraph(node.data.subgraphId);
     },
     [openGraph],
   );
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
-      const type = e.dataTransfer.getData(NODE_DRAG_MIME);
-      if (!type) return;
+      const raw = e.dataTransfer.getData(NODE_DRAG_MIME);
+      if (!raw) return;
       e.preventDefault();
       const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-      if (type === 'graph') onRequestGraphNode(position);
-      else addNode('basic', position);
+      let payload: DragPayload;
+      try {
+        payload = JSON.parse(raw) as DragPayload;
+      } catch {
+        return;
+      }
+      if (payload.subgraph) {
+        onRequestGraphNode(position);
+        return;
+      }
+      const template: NodeTemplate = {
+        shape: payload.shape,
+        defaultStyle: payload.defaultStyle,
+        defaultSize: payload.defaultSize,
+        label: payload.label,
+        subgraphId: payload.subgraphId,
+      };
+      addNode(template, position);
     },
     [screenToFlowPosition, addNode, onRequestGraphNode],
   );
@@ -64,6 +80,14 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
     return (
       <div className="flex flex-1 items-center justify-center text-sm text-fg-faint">
         没有打开的图
+      </div>
+    );
+  }
+
+  if (graph.loaded === false) {
+    return (
+      <div className="flex flex-1 items-center justify-center text-sm text-fg-faint">
+        加载图内容…
       </div>
     );
   }
@@ -93,6 +117,7 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
         fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
         nodesDraggable={editable}
         nodesConnectable={editable}
+        elementsSelectable
         deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
         minZoom={0.1}
         maxZoom={2.5}

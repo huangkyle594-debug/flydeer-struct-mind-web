@@ -44,3 +44,38 @@ export type AtlasPageVO = {
   page?: number;
   pageSize?: number;
 };
+
+/** 图元信息 VO（对齐 doc-plan/07-graph-api.md） */
+export type GraphMetaVO = {
+  graphId: string;
+  atlasId: number;
+  name: string;
+  /** 根图为 null；后端可能省略该字段 */
+  parentGraphId?: string | null;
+  nodeCount: number;
+  rev: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type GraphContentVO = {
+  nodes: unknown[];
+  edges: unknown[];
+  viewport?: { x: number; y: number; zoom: number };
+};
+
+export type GraphVO = GraphMetaVO & {
+  content: GraphContentVO;
+};
+
+export type GraphSaveResultVO = {
+  graphId: string;
+  ok: boolean;
+  rev: number;
+  code: number;
+};
+
+export type GraphBatchSaveVO = {
+  okCount: number;
+  results: GraphSaveResultVO[];
+};

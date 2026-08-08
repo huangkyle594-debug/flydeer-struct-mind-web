@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { ReactFlowProvider, type XYPosition } from '@xyflow/react';
-import type { Atlas } from '../types';
+import type { Atlas, AtlasListEntry } from '../types';
 import { useWorkspaceStore } from '../stores/workspaceStore';
-import { useAuthStore } from '../stores/authStore';
 import { canEditAtlas } from '../services/mockApi';
 import GraphSelector from '../features/workspace/GraphSelector';
 import GraphTabs from '../features/workspace/GraphTabs';
@@ -21,7 +20,7 @@ export default function WorkspacePage() {
   const { atlasId } = useParams<{ atlasId: string }>();
   const [searchParams] = useSearchParams();
   const location = useLocation();
-  const atlasFromNav = (location.state as { atlas?: Atlas } | null)?.atlas;
+  const atlasFromNav = (location.state as { atlas?: Atlas | AtlasListEntry } | null)?.atlas;
 
   const atlas = useWorkspaceStore((s) => s.atlas);
   const loading = useWorkspaceStore((s) => s.loading);
@@ -32,6 +31,8 @@ export default function WorkspacePage() {
   const reset = useWorkspaceStore((s) => s.reset);
   const openGraph = useWorkspaceStore((s) => s.openGraph);
   const addNode = useWorkspaceStore((s) => s.addNode);
+  const goBackNav = useWorkspaceStore((s) => s.goBackNav);
+  const navHistoryLen = useWorkspaceStore((s) => s.navHistory.length);
   const requestLeave = useWorkspaceStore((s) => s.requestLeave);
 
   const [notFound, setNotFound] = useState(false);
@@ -42,18 +43,18 @@ export default function WorkspacePage() {
   useEffect(() => {
     if (!atlasId) return;
     let cancelled = false;
-    // 首页列表/创建已带元信息；无 atlases/detail 接口
+    // 首页列表/创建可带元信息；打开时仍调 atlases/detail 判定 editable
     void loadAtlas(atlasId, atlasFromNav?.id === atlasId ? atlasFromNav : undefined).then((ok) => {
       if (cancelled) return;
       setNotFound(!ok);
       if (!ok) return;
       const graphId = searchParams.get('graph');
       if (graphId) openGraph(graphId);
-      // 默认浏览模式；带 ?mode=edit 且有编辑权限（mock 鉴权）时进入编辑模式
+      // 默认浏览模式；带 ?mode=edit 且 detail.editable 时进入编辑模式
       const store = useWorkspaceStore.getState();
-      const editable =
-        store.atlas !== null && canEditAtlas(store.atlas, useAuthStore.getState().user);
-      if (searchParams.get('mode') === 'edit' && editable) store.setMode('edit');
+      if (searchParams.get('mode') === 'edit' && canEditAtlas(store.atlas)) {
+        store.setMode('edit');
+      }
     });
     return () => {
       cancelled = true;
@@ -129,6 +130,16 @@ export default function WorkspacePage() {
           <GraphSelector />
           <GraphTabs />
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            {navHistoryLen > 0 && (
+              <button
+                type="button"
+                onClick={() => goBackNav()}
+                className="rounded-md border border-line-strong px-2.5 py-1 text-xs text-fg-mute hover:bg-surface-3 hover:text-fg"
+                title="返回上一跳转位置"
+              >
+                ← 返回
+              </button>
+            )}
             <ModeToggle />
             <ActionsMenu />
           </div>
@@ -183,7 +194,15 @@ export default function WorkspacePage() {
         onClose={() => setPendingGraphNodePos(null)}
         onSubmit={(graphId, graphName) => {
           if (pendingGraphNodePos) {
-            addNode('graph', pendingGraphNodePos, { graphId, label: graphName });
+            addNode(
+              {
+                shape: 'roundRect',
+                label: graphName,
+                subgraphId: graphId,
+                defaultStyle: { fillColor: 'surface-2', strokeColor: 'accent' },
+              },
+              pendingGraphNodePos,
+            );
           }
           setPendingGraphNodePos(null);
         }}

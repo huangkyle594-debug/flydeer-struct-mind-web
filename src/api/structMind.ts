@@ -66,6 +66,12 @@ export function fetchTags(): Promise<string[]> {
   return apiGet<string[]>(`${BASE}/tags`);
 }
 
+/** POST .../atlases/detail — 鉴权与列表一致；作者/委托人可读草稿 */
+export async function fetchAtlasDetail(atlasId: string): Promise<AtlasListEntry> {
+  const vo = await apiPost<AtlasVO>(`${BASE}/detail`, { atlasId: atlasIdBody(atlasId) });
+  return toListEntry(vo);
+}
+
 /** POST .../atlases/create — 需已实名；作者由后端从 token 解析 */
 export async function createAtlas(body: {
   name: string;

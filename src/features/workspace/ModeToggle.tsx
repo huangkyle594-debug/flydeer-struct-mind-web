@@ -1,5 +1,4 @@
 import { useWorkspaceStore } from '../../stores/workspaceStore';
-import { useAuthStore } from '../../stores/authStore';
 import { canEditAtlas } from '../../services/mockApi';
 import type { WorkMode } from '../../types';
 
@@ -12,9 +11,8 @@ export default function ModeToggle() {
   const mode = useWorkspaceStore((s) => s.mode);
   const setMode = useWorkspaceStore((s) => s.setMode);
   const atlas = useWorkspaceStore((s) => s.atlas);
-  const user = useAuthStore((s) => s.user);
 
-  const editable = atlas !== null && canEditAtlas(atlas, user);
+  const editable = canEditAtlas(atlas);
 
   return (
     <div role="radiogroup" aria-label="工作模式" className="flex rounded-lg border border-line bg-surface-0 p-0.5">

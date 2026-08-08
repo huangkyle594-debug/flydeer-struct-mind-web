@@ -44,11 +44,17 @@ flowchart TB
   Cap --> Ref["指向: 跳转节点 或 打开外链"]
 ```
 
+
+
 四层对应 draw.io 的：结构层 ≈ `mxCell` + `mxGeometry`，外观层 ≈ style 串，能力层 ≈ `container` / `UserObject`，形状注册表 ≈ `registerShape` + Stencil。
 
 ---
 
+
+
 ## 2. 统一节点模型
+
+
 
 ### 2.1 类型定义
 
@@ -92,47 +98,53 @@ export type MindNode = MindCell;
 
 draw.io 用 `rounded=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;` 这种分号串，是历史包袱（XML 属性只能放字符串）。我们的存储层本来就是 JSON，用 object 更合适：
 
-| 维度 | 分号串 | JSON object（采用） |
-|---|---|---|
-| 解析 | 需自写 parse/serialize | 原生 |
-| 类型 | 全是 string，数字要转 | 保留 number / boolean |
-| diff | 整串替换 | 逐 key，利于后续协同编辑 |
-| 校验 | 无 | 可按 key 白名单校验 |
+
+| 维度   | 分号串                 | JSON object（采用）     |
+| ---- | ------------------- | ------------------- |
+| 解析   | 需自写 parse/serialize | 原生                  |
+| 类型   | 全是 string，数字要转      | 保留 number / boolean |
+| diff | 整串替换                | 逐 key，利于后续协同编辑      |
+| 校验   | 无                   | 可按 key 白名单校验        |
+
 
 保留 draw.io 的**开放哈希表哲学**：
 
 1. **未知 key 忽略渲染**——老版本前端遇到新形状参数不报错，画出降级外观。
 2. **未知 key 必须原样保留**——这条是硬约束。老前端读了图再存回去，不得删掉它不认识的 key，否则新前端的数据会被静默抹掉。实现上意味着渲染时读白名单、序列化时写全量。
 
+
+
 ### 2.3 style key 白名单
 
-渲染层维护 `styleSchema`：key → 类型 → 目标（SVG 属性 / CSS 变量 / 布局参数）。不在表内的 key 存但不渲染。**禁止把 style 值直接拼进 `style` 属性或 `dangerouslySetInnerHTML`**，只允许经白名单映射到具体属性，避免样式注入。
+渲染层维护 `styleSchema`：key → 类型 → 目标（SVG 属性 / CSS 变量 / 布局参数）。不在表内的 key 存但不渲染。**禁止把 style 值直接拼进** `style` **属性或** `dangerouslySetInnerHTML`，只允许经白名单映射到具体属性，避免样式注入。
 
-| 分类 | key | 类型 | 说明 |
-|---|---|---|---|
-| 形状 | `shape` | string | 形状注册表键名，缺省 `roundRect` |
-| | `aspect` | `'variable' \| 'fixed'` | 覆写形状默认宽高比策略 |
-| | `arcSize` | number | 圆角半径（px） |
-| | `direction` | `'east' \| 'south' \| 'west' \| 'north'` | 形状朝向（三角、文档形等） |
-| | `rotation` | number | 旋转角度（度） |
-| 填充描边 | `fillColor` | string | `none` / 语义 token 名 / `#RRGGBB` |
-| | `strokeColor` | string | 同上 |
-| | `strokeWidth` | number | |
-| | `dashed` | boolean | |
-| | `dashPattern` | string | 如 `"8 4"` |
-| | `opacity` | number | 0–100 |
-| | `shadow` | boolean | |
-| 文本 | `fontSize` / `fontFamily` / `fontColor` | number / string | |
-| | `bold` / `italic` / `underline` | boolean | 拆成三个布尔，不用 draw.io 的位掩码 |
-| | `align` / `verticalAlign` | string | 框内对齐 |
-| | `labelPosition` | string | 标签贴外侧（`top` / `bottom` / `left` / `right` / `center`） |
-| | `whiteSpace` | `'wrap' \| 'nowrap'` | |
-| | `overflow` | `'visible' \| 'hidden' \| 'ellipsis'` | |
-| 布局 | `spacing` | number | 内边距 |
-| | `container` | boolean | 可容纳子节点 |
-| | `startSize` | number | 泳道头高度 |
-| 行为 | `connectable` / `resizable` / `movable` | boolean | 缺省 true，受全局模式二次约束 |
-| | `floating` | boolean | 是否启用浮动连接（见第 4 节） |
+
+| 分类   | key                                     | 类型                                    | 说明                                                    |
+| ---- | --------------------------------------- | ------------------------------------- | ----------------------------------------------------- |
+| 形状   | `shape`                                 | string                                | 形状注册表键名，缺省 `roundRect`                                |
+|      | `aspect`                                | `'variable' | 'fixed'`                | 覆写形状默认宽高比策略                                           |
+|      | `arcSize`                               | number                                | 圆角半径（px）                                              |
+|      | `direction`                             | `'east' | 'south' | 'west' | 'north'` | 形状朝向（三角、文档形等）                                         |
+|      | `rotation`                              | number                                | 旋转角度（度）                                               |
+| 填充描边 | `fillColor`                             | string                                | `none` / 语义 token 名 / `#RRGGBB`                       |
+|      | `strokeColor`                           | string                                | 同上                                                    |
+|      | `strokeWidth`                           | number                                |                                                       |
+|      | `dashed`                                | boolean                               |                                                       |
+|      | `dashPattern`                           | string                                | 如 `"8 4"`                                             |
+|      | `opacity`                               | number                                | 0–100                                                 |
+|      | `shadow`                                | boolean                               |                                                       |
+| 文本   | `fontSize` / `fontFamily` / `fontColor` | number / string                       |                                                       |
+|      | `bold` / `italic` / `underline`         | boolean                               | 拆成三个布尔，不用 draw.io 的位掩码                                |
+|      | `align` / `verticalAlign`               | string                                | 框内对齐                                                  |
+|      | `labelPosition`                         | string                                | 标签贴外侧（`top` / `bottom` / `left` / `right` / `center`） |
+|      | `whiteSpace`                            | `'wrap' | 'nowrap'`                   |                                                       |
+|      | `overflow`                              | `'visible' | 'hidden' | 'ellipsis'`   |                                                       |
+| 布局   | `spacing`                               | number                                | 内边距                                                   |
+|      | `container`                             | boolean                               | 可容纳子节点                                                |
+|      | `startSize`                             | number                                | 泳道头高度                                                 |
+| 行为   | `connectable` / `resizable` / `movable` | boolean                               | 缺省 true，受全局模式二次约束                                     |
+|      | `floating`                              | boolean                               | 是否启用浮动连接（见第 4 节）                                      |
+
 
 **颜色取值优先语义 token**（`accent` / `line-strong` / `surface-2`，见 `doc-plan/02-ui-design.md`），而非硬编码十六进制。这样后续换主题时用户创建的节点跟着变，不会在深色主题上留一片刺眼的浅色卡片。仅当用户在格式面板显式取色时才写入十六进制。
 
@@ -140,7 +152,7 @@ draw.io 用 `rounded=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;` 这种分号串�
 
 这是模型改造的一个隐性但影响很大的后果，需要提前明确。
 
-现在的节点用 Tailwind 的 `min-w-32 max-w-56` 由内容撑开，没有明确宽高。形状化之后，SVG 轮廓必须知道 `w`/`h` 才能画路径，端口坐标也要按 `w`/`h` 换算，所以**节点必须携带显式 `width` / `height`**。
+现在的节点用 Tailwind 的 `min-w-32 max-w-56` 由内容撑开，没有明确宽高。形状化之后，SVG 轮廓必须知道 `w`/`h` 才能画路径，端口坐标也要按 `w`/`h` 换算，所以**节点必须携带显式** `width` **/** `height`。
 
 处理方式：
 
@@ -151,7 +163,11 @@ draw.io 用 `rounded=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;` 这种分号串�
 
 ---
 
+
+
 ## 3. 形状注册表
+
+
 
 ### 3.1 接口
 
@@ -220,15 +236,19 @@ const diamond: ShapeDef = {
 
 两个交互形态与普通节点差异过大的形状，单独在 React Flow 注册组件：
 
-| 类型 | 说明 |
-|---|---|
-| `cell` | 通用节点，承载全部注册表形状 |
-| `text` | 纯文本标注，无填充无描边，点击区域仅文字，默认 `connectable: false` |
-| `group` | 透明分组容器，`pointerEvents` 只在边框生效，避免遮挡内部子节点的点击 |
+
+| 类型      | 说明                                           |
+| ------- | -------------------------------------------- |
+| `cell`  | 通用节点，承载全部注册表形状                               |
+| `text`  | 纯文本标注，无填充无描边，点击区域仅文字，默认 `connectable: false` |
+| `group` | 透明分组容器，`pointerEvents` 只在边框生效，避免遮挡内部子节点的点击   |
+
 
 `nodeTypes` 从现在的 `{ basic, graph }` 变为 `{ cell, text, group }`，且**不再随形状增长**。
 
 ---
+
+
 
 ## 4. 连接点与 perimeter
 
@@ -316,7 +336,11 @@ export type PerimeterFn = (
 
 ---
 
+
+
 ## 5. 复杂节点实现
+
+
 
 ### 5.1 容器与分组
 
@@ -342,6 +366,8 @@ export type PerimeterFn = (
 - 目标图不存在时显示「未链接目标图」并加失效样式，不阻塞渲染。
 - 与 `Graph.parentGraphId` 的关系维持现状：「新建子图」时写入 `parentGraphId`，「链接已有图」不改动目标图的 `parentGraphId`（一张图只能有一个目录位置，但可以被多处链接）。
 
+
+
 ### 5.4 富标签
 
 支持受限 HTML 子集（draw.io 同样只支持子集）：`b` / `i` / `u` / `br` / `div` / `span` / `ul` / `ol` / `li` / `code`。
@@ -352,29 +378,37 @@ export type PerimeterFn = (
 
 各能力与形状正交，任意组合合法：
 
-| 能力 | 字段 | 视觉 | 交互 |
-|---|---|---|---|
-| 子图入口 | `subgraphId` | 双边框 + 图标 + 目标图名 | 双击进入 |
-| 内部指向 | `ref.kind = 'node'` | 右上角标（节点图标） | 点击按目录打开目标图并定位 |
-| 外部链接 | `ref.kind = 'url'` | 右上角标（外链 ↗ 图标） | 点击新标签页打开；hover 显示主机名 |
-| 容器 | `style.container` | 虚线内边距区域 | 接受子节点拖入 |
-| 锁定 | `locked` | 角标锁形 | 禁止移动/缩放/删除 |
-| 指向失效 | 不预先检测 | 与正常角标无异 | 点击时报错并提示重新指向 |
+
+| 能力   | 字段                  | 视觉              | 交互                   |
+| ---- | ------------------- | --------------- | -------------------- |
+| 子图入口 | `subgraphId`        | 双边框 + 图标 + 目标图名 | 双击进入                 |
+| 内部指向 | `ref.kind = 'node'` | 右上角标（节点图标）      | 点击按目录打开目标图并定位        |
+| 外部链接 | `ref.kind = 'url'`  | 右上角标（外链 ↗ 图标）   | 点击新标签页打开；hover 显示主机名 |
+| 容器   | `style.container`   | 虚线内边距区域         | 接受子节点拖入              |
+| 锁定   | `locked`            | 角标锁形            | 禁止移动/缩放/删除           |
+| 指向失效 | 不预先检测               | 与正常角标无异         | 点击时报错并提示重新指向         |
+
 
 内部指向与外部链接**互斥**（同一个 `ref` 字段），角标最多出现一个；其余能力彼此正交，可任意叠加。
 
 ---
 
+
+
 ## 6. 节点指向
+
+
 
 ### 6.1 语义
 
-为任意节点添加**一个**指向。指向有两类，**互斥**——一个节点要么指向图集内的某个节点，要么指向一个外部网址，不能两者都有：
+为任意节点添加**一个**指向。指向有两类
 
-| 类型 | 目标 | 点击行为 |
-|---|---|---|
+
+| 类型       | 目标                         | 点击行为            |
+| -------- | -------------------------- | --------------- |
 | **内部指向** | 同图集内的任意节点（可以在别的图，也可以在同一张图） | 按目录打开目标图并定位到该节点 |
-| **外部链接** | 任意 http/https 网址 | 新标签页打开 |
+| **外部链接** | 任意 http/https 网址           | 新标签页打开          |
+
 
 互斥不靠校验规则保证，而是**靠数据结构本身**：`data.ref` 只有一个，且是带 `kind` 判别的联合类型（6.2）。改成另一类就是整个替换掉，结构上不存在「同时有两个目标」的状态。
 
@@ -427,11 +461,13 @@ export interface NodeRefToUrl {
   └─ kind === 'node'  ──> 按目录打开目标图并定位（6.4 节）
 ```
 
+
+
 #### 模式差异
 
 **浏览模式是主场景**：画布只读，点击角标即跳转 / 打开，无需任何修饰键。这是外部链接最主要的使用场景——读者浏览一张已发布的图集，顺着节点上的链接跳到外部资料或图集内的相关节点。
 
-**编辑模式需要 `Cmd/Ctrl + 点击`**，或走详情面板的「跳转」按钮。编辑时用户在频繁拖拽节点，一个裸露的点击热区很容易误触，把人从正在编辑的图上弹走（更糟的是弹到浏览器新标签页）。draw.io 也是这个处理。
+**编辑模式需要** `Cmd/Ctrl + 点击`，或走详情面板的「跳转」按钮。编辑时用户在频繁拖拽节点，一个裸露的点击热区很容易误触，把人从正在编辑的图上弹走（更糟的是弹到浏览器新标签页）。draw.io 也是这个处理。
 
 #### 外部链接的打开方式与安全
 
@@ -477,7 +513,7 @@ followRef(ref)  // ref.kind === 'node' 分支；'url' 分支见 6.3
 5. navHistory 压入来源 { graphId, nodeId }
 ```
 
-第 3 步**直接复用现有的 `openGraph(graphId)`**，它已经实现了这套语义：
+第 3 步**直接复用现有的** `openGraph(graphId)`，它已经实现了这套语义：
 
 ```555:565:src/stores/workspaceStore.ts
 /** 由 parentGraphId 链推导当前图的路径（根图在前），用于面包屑 */
@@ -496,12 +532,16 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 
 #### 四种落位情形
 
-| 目标位置 | 标签栏 | 目录树 | 画布 |
-|---|---|---|---|
-| 就是当前图 | 不变 | 不变 | 不切换，直接定位 + 高亮 |
-| 当前根图子树内的另一张图 | 不变 | 高亮移到目标图 | 切换 |
-| 另一个**已打开**根图的子树内 | 激活该标签 | 整棵树换成该根图的 | 切换 |
-| 另一个**未打开**根图的子树内 | 追加新标签并激活 | 同上 | 切换 |
+
+| 目标位置             | 标签栏      | 目录树       | 画布            |
+| ---------------- | -------- | --------- | ------------- |
+| 就是当前图            | 不变       | 不变        | 不切换，直接定位 + 高亮 |
+| 当前根图子树内的另一张图     | 不变       | 高亮移到目标图   | 切换            |
+| 另一个**已打开**根图的子树内 | 激活该标签    | 整棵树换成该根图的 | 切换            |
+| 另一个**未打开**根图的子树内 | 追加新标签并激活 | 同上        | 切换            |
+
+
+
 
 #### 一个硬前提：元信息必须全量在内存
 
@@ -521,13 +561,15 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 
 指向的目标可能失效（目标节点被删、目标图被删、用户手填了错 id、外链变死链）。本方案**放弃一切主动校验**：
 
-| 不做的事 | 原本要付出的代价 |
-|---|---|
-| 写入时校验目标存在 | 保存 A 图要跨图读 B 图，破坏「图为单位」的写模型 |
-| 加载图集时批量体检 | 必须一次性加载图集全部图，与按需加载互斥 |
-| 维护反向索引 | 前端内存倒排表或后端派生表 + 保存时重算 |
-| 删除节点时提示「有 N 处指向此节点」 | 依赖上面的反向索引 |
-| 目标跨图移动后自动修正 `graphId` | 依赖全图集扫描 |
+
+| 不做的事                  | 原本要付出的代价                    |
+| --------------------- | --------------------------- |
+| 写入时校验目标存在             | 保存 A 图要跨图读 B 图，破坏「图为单位」的写模型 |
+| 加载图集时批量体检             | 必须一次性加载图集全部图，与按需加载互斥        |
+| 维护反向索引                | 前端内存倒排表或后端派生表 + 保存时重算       |
+| 删除节点时提示「有 N 处指向此节点」   | 依赖上面的反向索引                   |
+| 目标跨图移动后自动修正 `graphId` | 依赖全图集扫描                     |
+
 
 换来的是：**`ref` 只是节点 data 里的几个字符串，对存储层完全透明。**图服务不需要知道 ref 存在，不需要索引表，不需要跨图查询接口，也不需要任何跨图一致性逻辑（详见 7.3）。外部链接更是如此——一个 `href` 字符串，后端连它是不是 URL 都不必知道。
 
@@ -542,20 +584,26 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 
 两类指向在可移植性上差别很大：外部链接是**自包含**的，换到任何地方都仍然有效；内部指向依赖图集内的 id，一离开原图集就失去意义。
 
-| 场景 | `kind: 'node'` | `kind: 'url'` |
-|---|---|---|
-| 图集导出 / 导入 | 随全部 graphId / nodeId 一并重映射（扩展现有 `remapAtlasImport`） | 原样保留 |
-| 单图导出 / 导入 | 目标不在文件内，**清空**（对齐现有 `remapGraphImport` 清空 `graphId` 的做法） | 原样保留 |
-| 同图集内复制粘贴 | 保留（目标仍然有效） | 原样保留 |
-| 跨图集复制粘贴 | 清空，粘贴后 toast 提示「已清除 N 个跨图集指向」 | 原样保留 |
 
-也就是说：**所有清空 / 重映射规则只作用于 `kind === 'node'`，`kind === 'url'` 一律原样带走。** 实现时先按 `kind` 分支再处理，不要写成「无脑清空 `ref` 字段」。
+| 场景        | `kind: 'node'`                                           | `kind: 'url'` |
+| --------- | -------------------------------------------------------- | ------------- |
+| 图集导出 / 导入 | 随全部 graphId / nodeId 一并重映射（扩展现有 `remapAtlasImport`）      | 原样保留          |
+| 单图导出 / 导入 | 目标不在文件内，**清空**（对齐现有 `remapGraphImport` 清空 `graphId` 的做法） | 原样保留          |
+| 同图集内复制粘贴  | 保留（目标仍然有效）                                               | 原样保留          |
+| 跨图集复制粘贴   | 清空，粘贴后 toast 提示「已清除 N 个跨图集指向」                            | 原样保留          |
+
+
+也就是说：**所有清空 / 重映射规则只作用于** `kind === 'node'`**，**`kind === 'url'` **一律原样带走。** 实现时先按 `kind` 分支再处理，不要写成「无脑清空 `ref` 字段」。
 
 `subgraphId` 的处理规则与 `kind: 'node'` 一致。
 
 ---
 
+
+
 ## 7. 后端存储
+
+
 
 ### 7.1 主存维持现状：图为单位的 JSON 文档
 
@@ -584,6 +632,8 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
   }
 }
 ```
+
+
 
 ### 7.2 style 前后兼容契约（写进接口文档）
 
@@ -623,11 +673,13 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 
 面板里的模板条目（draw.io 的形状库条目）= `{ shape, defaultStyle, defaultSize, preview }`，分两级：
 
-| 级别 | 存放 | 阶段 |
-|---|---|---|
-| 内置模板 | 前端代码常量，随版本发布 | 第一期 |
-| 用户收藏（Scratchpad） | localStorage | 第一期 |
-| 用户自定义模板库 | 后端 per-user 表 | 第三期，随 Stencil 一起 |
+
+| 级别               | 存放            | 阶段               |
+| ---------------- | ------------- | ---------------- |
+| 内置模板             | 前端代码常量，随版本发布  | 第一期              |
+| 用户收藏（Scratchpad） | localStorage  | 第一期              |
+| 用户自定义模板库         | 后端 per-user 表 | 第三期，随 Stencil 一起 |
+
 
 模板是**创作期的便利**，不是运行时类型。持久化的永远只有 `style` + 几何 + `data`（调研 6.1 节第 3 点）。
 
@@ -643,7 +695,11 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 
 ---
 
+
+
 ## 8. 交互方案
+
+
 
 ### 8.1 形状库面板
 
@@ -671,16 +727,20 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 - 拖拽沿用现有 `NODE_DRAG_MIME`，但载荷从 `type` 字符串改为模板 JSON（`{ shape, defaultStyle, defaultSize }`）。
 - 「子图入口」单独成组，拖入时仍弹现有 `GraphLinkModal` 选择目标图。
 
+
+
 ### 8.2 格式面板
 
 新增右侧格式面板，与现有 `NodeDetailDrawer` 并列为两个 Tab：
 
-| Tab | 内容 |
-|---|---|
-| 内容 | label、description、子图入口、指向（现有 NodeDetailDrawer） |
-| 格式 | 形状切换、填充、描边、字体、对齐、端口模式、旋转、锁定 |
 
-**核心约定（draw.io 的关键 UX）：格式面板改的是当前选中 cell 的 `style`，不是改「形状定义」。** 换句话说改颜色只影响这一个节点，不会影响同形状的其他节点。多选时改样式批量写入所有选中节点；值不一致的字段显示为「混合」。
+| Tab | 内容                                             |
+| --- | ---------------------------------------------- |
+| 内容  | label、description、子图入口、指向（现有 NodeDetailDrawer） |
+| 格式  | 形状切换、填充、描边、字体、对齐、端口模式、旋转、锁定                    |
+
+
+**核心约定（draw.io 的关键 UX）：格式面板改的是当前选中 cell 的** `style`**，不是改「形状定义」。** 换句话说改颜色只影响这一个节点，不会影响同形状的其他节点。多选时改样式批量写入所有选中节点；值不一致的字段显示为「混合」。
 
 配套「复制格式 / 粘贴格式」（格式刷）：复制 style 字典，粘贴时排除 `shape` 之外的全部 key 或包含 `shape`（两个菜单项）。
 
@@ -688,12 +748,14 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 
 弱类型模型下双击的含义要按能力判定，规则明确如下（先匹配先生效）：
 
-| 条件 | 双击行为 |
-|---|---|
-| 有 `subgraphId` | 进入子图 |
-| 其余 | 就地编辑 label（画布内 inline 编辑，Esc 取消 / Enter 或失焦提交） |
-| 浏览模式 + 有 `subgraphId` | 进入子图 |
-| 浏览模式 + 其余 | 无操作 |
+
+| 条件                    | 双击行为                                           |
+| --------------------- | ---------------------------------------------- |
+| 有 `subgraphId`        | 进入子图                                           |
+| 其余                    | 就地编辑 label（画布内 inline 编辑，Esc 取消 / Enter 或失焦提交） |
+| 浏览模式 + 有 `subgraphId` | 进入子图                                           |
+| 浏览模式 + 其余             | 无操作                                            |
+
 
 子图入口优先于文本编辑，是因为「进入」是它的主要用途；它的 label 通过详情面板改。
 
@@ -739,18 +801,24 @@ export function getGraphPath(graphs: Record<string, Graph>, graphId: string): Gr
 ```
 
 - 确认时用 `new URL()` 解析并校验协议属于 `http:` / `https:`，非法则就地报错、不写入（6.3 安全三条的第一道）。
-- 用户只填 `example.com` 这种无协议的写法时，**自动补 `https://` 再校验**，不要直接判失败——这是最常见的输入形态。
+- 用户只填 `example.com` 这种无协议的写法时，**自动补** `https://` **再校验**，不要直接判失败——这是最常见的输入形态。
 - 写入 `{ kind: 'url', href, labelSnapshot }`。`labelSnapshot` 取用户填的备注；留空则取主机名，保证角标提示上总有可读文案。
+
+
 
 ### 8.5 右键菜单
 
 新增画布右键菜单（现在没有）：
 
-| 上下文 | 菜单项 |
-|---|---|
-| 节点 | 编辑标签 / 复制 / 复制格式 / 删除 / 锁定 / 设为指向目标 / 收藏为模板 / 置顶置底 |
-| 多选 | 对齐（左中右上中下）/ 等距分布 / 编组 / 批量样式 / 批量删除 |
-| 空白 | 粘贴 / 全选 / 适配视图 |
+
+| 上下文 | 菜单项                                                |
+| --- | -------------------------------------------------- |
+| 节点  | 编辑标签 / 复制 / 复制格式 / 删除 / 锁定 / 设为指向目标 / 收藏为模板 / 置顶置底 |
+| 多选  | 对齐（左中右上中下）/ 等距分布 / 编组 / 批量样式 / 批量删除                |
+| 空白  | 粘贴 / 全选 / 适配视图                                     |
+
+
+
 
 ### 8.6 复制粘贴
 
@@ -758,30 +826,38 @@ cell 序列化为 JSON 放进剪贴板（`text/plain` 存人类可读摘要，�
 
 ### 8.7 快捷键
 
-| 快捷键 | 行为 |
-|---|---|
-| `Cmd/Ctrl + C / V / X` | 复制 / 粘贴 / 剪切 |
-| `Cmd/Ctrl + D` | 原地复制（偏移 16px） |
-| `Cmd/Ctrl + Alt + C / V` | 复制格式 / 粘贴格式 |
-| `F2` / `Enter` | 编辑选中节点标签 |
-| `Delete` / `Backspace` | 删除（现有） |
-| `Cmd/Ctrl + A` | 全选 |
-| `Cmd/Ctrl + G` | 编组 |
-| 方向键 | 移动 1px，`Shift` 加速到 10px |
-| `Alt` + 拖拽 | 拖出副本 |
-| `Shift` + 拖拽 | 约束单轴移动 |
+
+| 快捷键                      | 行为                      |
+| ------------------------ | ----------------------- |
+| `Cmd/Ctrl + C / V / X`   | 复制 / 粘贴 / 剪切            |
+| `Cmd/Ctrl + D`           | 原地复制（偏移 16px）           |
+| `Cmd/Ctrl + Alt + C / V` | 复制格式 / 粘贴格式             |
+| `F2` / `Enter`           | 编辑选中节点标签                |
+| `Delete` / `Backspace`   | 删除（现有）                  |
+| `Cmd/Ctrl + A`           | 全选                      |
+| `Cmd/Ctrl + G`           | 编组                      |
+| 方向键                      | 移动 1px，`Shift` 加速到 10px |
+| `Alt` + 拖拽               | 拖出副本                    |
+| `Shift` + 拖拽             | 约束单轴移动                  |
+
 
 ---
 
+
+
 ## 9. 分期与改造清单
+
+
 
 ### 9.1 分期
 
-| 期 | 目标 | 内容 |
-|---|---|---|
-| 一 | 模型落地，能力对齐 | 统一 cell 模型；内置几何形状（8 种）；固定端口（四向）；形状库面板；格式面板基础项（填充/描边/字体）；**指向全链路**（两类数据、角标、双 Tab 选择器、跳转与开链、协议白名单、失败提示） |
-| 二 | 表达力 | 扩展几何形状（note/document/cylinder/callout/subprocess）；浮动连接 + perimeter；容器与分组；泳道；富文本标签 + sanitize；右键菜单；复制粘贴与格式刷；旋转 |
-| 三 | 可扩展与规模 | Stencil JSON 解释器；用户自定义形状库（后端）；乐观锁 `rev`；自定义边样式与路由 |
+
+| 期   | 目标        | 内容                                                                                                            |
+| --- | --------- | ------------------------------------------------------------------------------------------------------------- |
+| 一   | 模型落地，能力对齐 | 统一 cell 模型；内置几何形状（8 种）；固定端口（四向）；形状库面板；格式面板基础项（填充/描边/字体）；**指向全链路**（两类数据、角标、双 Tab 选择器、跳转与开链、协议白名单、失败提示）         |
+| 二   | 表达力       | 扩展几何形状（note/document/cylinder/callout/subprocess）；浮动连接 + perimeter；容器与分组；泳道；富文本标签 + sanitize；右键菜单；复制粘贴与格式刷；旋转 |
+| 三   | 可扩展与规模    | Stencil JSON 解释器；用户自定义形状库（后端）；乐观锁 `rev`；自定义边样式与路由                                                             |
+
 
 指向放在第一期，是因为它是本项目的产品差异点；放弃校验之后它的实现成本也不高——数据、一个角标、一个选择器、一次跳转，没有索引与一致性维护。外部链接与内部指向共用这套壳，增量只有一个 Tab、一次 URL 校验和一次 `window.open`。
 
@@ -789,41 +865,47 @@ cell 序列化为 JSON 放进剪贴板（`text/plain` 存人类可读摘要，�
 
 项目尚未上线，**没有存量数据需要迁移**：现有 `basic` / `graph` 两个类型直接删掉重写，不保留读取兼容层，不做导出格式版本升级。
 
-| 文件 | 改动 |
-|---|---|
-| `src/types/index.ts` | `MindCellData` / `StyleDict` / `NodeRef`（`node` \| `url` 判别联合）/ `PortConstraint`；`MindNode` 收敛为 `MindCell`；移除 `BasicNodeData` / `GraphNodeData` / `MindNodeType` |
-| `src/flow/shapes/`（新增） | `registry.ts` 注册表；`builtin.ts` 内置几何；`ports.ts` 端口预设；`perimeter.ts` 落点算法 |
-| `src/flow/CellNode.tsx`（新增） | 通用节点组件：SVG 轮廓 + 标签区 + 端口 + 能力角标 |
-| `src/flow/nodeTypes.ts` | 改为 `{ cell, text, group }`，不再随形状增长 |
-| `src/flow/BasicNode.tsx` / `GraphNode.tsx` | 删除，能力并入 `CellNode` |
-| `src/features/workspace/NodePalette.tsx` | 重构为注册表驱动的形状库面板（分组、搜索、收藏） |
-| `src/features/workspace/FormatPanel.tsx`（新增） | 样式编辑面板，与详情面板并列 Tab |
-| `src/features/workspace/NodeRefPicker.tsx`（新增） | 双 Tab 选择器：图集内节点（含手填 id 兜底）/ 外部链接（URL 输入 + 协议校验） |
-| `src/features/workspace/NodeDetailDrawer.tsx` | 增加指向区块（添加/清除/跳转），按 `kind` 分别展示目标路径或链接地址；子图入口改读 `subgraphId` |
-| `src/utils/url.ts`（新增） | `normalizeHref`（缺协议补 `https://`）与 `isSafeHref`（`http:` / `https:` 白名单），写入与渲染共用 |
-| `src/features/workspace/CanvasArea.tsx` | 双击语义按能力分派；角标点击按 `kind` 分派（浏览模式直接触发，编辑模式需 `Cmd/Ctrl`）；拖拽载荷改为模板 JSON；接入 `NodeResizer` |
-| `src/stores/workspaceStore.ts` | `addNode` 改为按模板实例化；新增 `updateNodeStyle` / `setNodeRef` / `clearNodeRef`；新增 `followRef`（按 `kind` 分派：内部按目录落位复用 `openGraph`，外部经白名单后 `window.open(href, '_blank', 'noopener,noreferrer')`）；新增 `navHistory` 与「← 返回」 |
-| `src/services/importExport.ts` | 仅 `kind === 'node'` 的 `ref` 随 id 重映射（图集）/ 清空（单图）；`kind === 'url'` 原样保留 |
-| `doc/02-api-design.md` | 补充节点 schema 与 style 透传契约 |
+
+| 文件                                             | 改动                                                                                                                                                                                                             |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/types/index.ts`                           | `MindCellData` / `StyleDict` / `NodeRef`（`node` | `url` 判别联合）/ `PortConstraint`；`MindNode` 收敛为 `MindCell`；移除 `BasicNodeData` / `GraphNodeData` / `MindNodeType`                                                |
+| `src/flow/shapes/`（新增）                         | `registry.ts` 注册表；`builtin.ts` 内置几何；`ports.ts` 端口预设；`perimeter.ts` 落点算法                                                                                                                                        |
+| `src/flow/CellNode.tsx`（新增）                    | 通用节点组件：SVG 轮廓 + 标签区 + 端口 + 能力角标                                                                                                                                                                                |
+| `src/flow/nodeTypes.ts`                        | 改为 `{ cell, text, group }`，不再随形状增长                                                                                                                                                                             |
+| `src/flow/BasicNode.tsx` / `GraphNode.tsx`     | 删除，能力并入 `CellNode`                                                                                                                                                                                             |
+| `src/features/workspace/NodePalette.tsx`       | 重构为注册表驱动的形状库面板（分组、搜索、收藏）                                                                                                                                                                                       |
+| `src/features/workspace/FormatPanel.tsx`（新增）   | 样式编辑面板，与详情面板并列 Tab                                                                                                                                                                                             |
+| `src/features/workspace/NodeRefPicker.tsx`（新增） | 双 Tab 选择器：图集内节点（含手填 id 兜底）/ 外部链接（URL 输入 + 协议校验）                                                                                                                                                                |
+| `src/features/workspace/NodeDetailDrawer.tsx`  | 增加指向区块（添加/清除/跳转），按 `kind` 分别展示目标路径或链接地址；子图入口改读 `subgraphId`                                                                                                                                                    |
+| `src/utils/url.ts`（新增）                         | `normalizeHref`（缺协议补 `https://`）与 `isSafeHref`（`http:` / `https:` 白名单），写入与渲染共用                                                                                                                                 |
+| `src/features/workspace/CanvasArea.tsx`        | 双击语义按能力分派；角标点击按 `kind` 分派（浏览模式直接触发，编辑模式需 `Cmd/Ctrl`）；拖拽载荷改为模板 JSON；接入 `NodeResizer`                                                                                                                            |
+| `src/stores/workspaceStore.ts`                 | `addNode` 改为按模板实例化；新增 `updateNodeStyle` / `setNodeRef` / `clearNodeRef`；新增 `followRef`（按 `kind` 分派：内部按目录落位复用 `openGraph`，外部经白名单后 `window.open(href, '_blank', 'noopener,noreferrer')`）；新增 `navHistory` 与「← 返回」 |
+| `src/services/importExport.ts`                 | 仅 `kind === 'node'` 的 `ref` 随 id 重映射（图集）/ 清空（单图）；`kind === 'url'` 原样保留                                                                                                                                         |
+| `doc/02-api-design.md`                         | 补充节点 schema 与 style 透传契约                                                                                                                                                                                       |
+
 
 开发期本地 localStorage 里的旧数据不做兼容，清掉重建即可。
 
 ---
 
+
+
 ## 10. 关键决策回顾
 
-| 决策 | 选择 | 理由 |
-|---|---|---|
-| 类型系统 | 弱类型 cell + 形状注册表 | 加形状不动数据模型；外观与语义解耦 |
-| 子图入口 / 指向 | 能力标记而非节点类型 | 二者可与任意形状正交组合，避免类型爆炸 |
-| style 载体 | JSON object | 存储层本就是 JSON；保留类型；利于 diff |
-| style 兼容 | 未知 key 忽略渲染但原样保留 | 弱类型模型长期演进的前提 |
-| 节点尺寸 | 显式几何 + NodeResizer | 形状路径与端口坐标都依赖明确宽高 |
-| 连接点 | 固定端口为主，浮动连接为辅 | 固定端口简单稳定；浮动解决非矩形穿帮 |
-| 指向基数 | 单向、最多一个 | 无反向边、无级联、无双向一致性维护 |
-| 内部指向 / 外部链接 | 同一 `ref` 字段上的判别联合 | 互斥由结构保证而非校验规则；渲染与跳转都是穷尽 switch，可扩展第三类 |
-| 指向目标校验 | 不校验，点击时报错 | 后端零改动：无索引表、无跨图查询、无级联 |
-| 外链协议 | 白名单 `http` / `https`，写入与渲染各校验一次 | 图集可发布给陌生人浏览，`javascript:` 即存储型 XSS；后端透传不校验，前端不能信任读到的数据 |
-| 节点存储粒度 | 图为单位全量 JSON | 与现有编辑与保存模型一致；开放 schema 存不进关系表 |
+
+| 决策          | 选择                              | 理由                                                     |
+| ----------- | ------------------------------- | ------------------------------------------------------ |
+| 类型系统        | 弱类型 cell + 形状注册表                | 加形状不动数据模型；外观与语义解耦                                      |
+| 子图入口 / 指向   | 能力标记而非节点类型                      | 二者可与任意形状正交组合，避免类型爆炸                                    |
+| style 载体    | JSON object                     | 存储层本就是 JSON；保留类型；利于 diff                               |
+| style 兼容    | 未知 key 忽略渲染但原样保留                | 弱类型模型长期演进的前提                                           |
+| 节点尺寸        | 显式几何 + NodeResizer              | 形状路径与端口坐标都依赖明确宽高                                       |
+| 连接点         | 固定端口为主，浮动连接为辅                   | 固定端口简单稳定；浮动解决非矩形穿帮                                     |
+| 指向基数        | 单向、最多一个                         | 无反向边、无级联、无双向一致性维护                                      |
+| 内部指向 / 外部链接 | 同一 `ref` 字段上的判别联合               | 互斥由结构保证而非校验规则；渲染与跳转都是穷尽 switch，可扩展第三类                  |
+| 指向目标校验      | 不校验，点击时报错                       | 后端零改动：无索引表、无跨图查询、无级联                                   |
+| 外链协议        | 白名单 `http` / `https`，写入与渲染各校验一次 | 图集可发布给陌生人浏览，`javascript:` 即存储型 XSS；后端透传不校验，前端不能信任读到的数据 |
+| 节点存储粒度      | 图为单位全量 JSON                     | 与现有编辑与保存模型一致；开放 schema 存不进关系表                          |
+
 
 后端接口设计见 [07-graph-api.md](./07-graph-api.md)。

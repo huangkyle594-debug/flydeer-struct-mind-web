@@ -43,6 +43,7 @@ function readAtlasIndex(): WorkspaceAtlas[] {
       tags: raw.tags ?? [],
       graphIds: raw.graphIds ?? [],
       rootGraphId: raw.rootGraphId ?? '',
+      editable: raw.editable ?? false,
       createdAt: raw.createdAt ?? Date.now(),
       updatedAt: raw.updatedAt ?? Date.now(),
     }));
