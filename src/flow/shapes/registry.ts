@@ -40,14 +40,12 @@ export interface ShapeDef {
   aspect: 'variable' | 'fixed';
   defaultSize: { w: number; h: number };
   defaultStyle?: StyleDict;
-  /** path 轮廓；table 等 DOM 形状可用矩形占位供缩略图 */
+  /** path 轮廓；容器/表格可用矩形占位供缩略图 */
   path: (w: number, h: number, style: StyleDict) => string;
   decor?: (w: number, h: number, style: StyleDict) => ReactNode;
   params?: ShapeParamDef[];
   ports: PortConstraint[] | ShapePortsFn;
-  /** DOM 复合渲染（如表格）；缺省走 SVG path */
-  renderMode?: 'path' | 'dom';
-  /** 形状默认表格数据 */
+  /** 表格默认布局元数据 */
   defaultTable?: TableData;
   perimeter: PerimeterFn;
   labelArea?: (w: number, h: number) => Rect;

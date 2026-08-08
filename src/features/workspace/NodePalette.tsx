@@ -3,16 +3,27 @@ import type { XYPosition } from '@xyflow/react';
 import { useReactFlow } from '@xyflow/react';
 import type { NodeTemplate } from '../../types';
 import { getShape, listShapesByGroup } from '../../flow/shapes';
-import { defaultEntityTableData } from '../../flow/tableUtils';
+import { defaultEntityTableMeta } from '../../flow/tableUtils';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 
 export const NODE_DRAG_MIME = 'application/struct-mind-node-template';
+
+const HIDDEN_PALETTE_SHAPES = new Set(['tableCell']);
 
 /** 编辑模式下的左侧形状库：按注册表分组，拖拽或点击添加 */
 export default function NodePalette() {
   const addNode = useWorkspaceStore((s) => s.addNode);
   const { screenToFlowPosition } = useReactFlow();
-  const groups = useMemo(() => listShapesByGroup(), []);
+  const groups = useMemo(
+    () =>
+      listShapesByGroup()
+        .map(({ group, shapes }) => ({
+          group,
+          shapes: shapes.filter((s) => !HIDDEN_PALETTE_SHAPES.has(s.name)),
+        }))
+        .filter(({ shapes }) => shapes.length > 0),
+    [],
+  );
 
   function centerPosition(): XYPosition {
     return screenToFlowPosition({
@@ -68,10 +79,14 @@ export default function NodePalette() {
                           {shape.name === 'roundRect'
                             ? '文本框 · 可调圆角'
                             : shape.name === 'table'
-                              ? '网格 · 可编辑单元格'
-                              : shape.aspect === 'fixed'
-                                ? '固定比例'
-                                : shape.name}
+                              ? '容器表 · 独立单元格'
+                              : shape.name === 'group'
+                                ? '虚线框 · 可嵌套'
+                                : shape.name === 'swimlane'
+                                  ? '标题栏 · 垂直树排布'
+                                  : shape.aspect === 'fixed'
+                                    ? '固定比例'
+                                    : shape.name}
                         </div>
                       </div>
                     </div>
@@ -87,7 +102,7 @@ export default function NodePalette() {
                       shape: 'table',
                       defaultSize: { w: 200, h: 160 },
                       label: 'Entity',
-                      table: defaultEntityTableData(),
+                      table: defaultEntityTableMeta(),
                       defaultStyle: {
                         startSize: 28,
                         align: 'left',
@@ -102,7 +117,7 @@ export default function NodePalette() {
                       shape: 'table',
                       defaultSize: { w: 200, h: 160 },
                       label: 'Entity',
-                      table: defaultEntityTableData(),
+                      table: defaultEntityTableMeta(),
                       defaultStyle: {
                         startSize: 28,
                         align: 'left',

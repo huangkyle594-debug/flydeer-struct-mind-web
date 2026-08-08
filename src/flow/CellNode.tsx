@@ -1,4 +1,12 @@
-import { Fragment, memo, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   Handle,
   NodeResizer,
@@ -11,8 +19,8 @@ import { getShape, resolveShapePorts, type ShapeParamDef } from './shapes';
 import { readStyle, type GradientDirection } from './styleResolve';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { hrefHostname, isSafeHref } from '../utils/url';
-import TableGrid from './TableGrid';
-import { defaultTableData, normalizeTable, tableStartSize } from './tableUtils';
+import { containerStartSize } from './containerUtils';
+import { defaultTableMeta, normalizeTableMeta } from './tableUtils';
 
 function linearGradientAttrs(dir: GradientDirection): {
   x1: string;
@@ -102,8 +110,19 @@ function ShapeParamHandle({
     const node = getNode(nodeId);
     if (!node) return;
     const flow = screenToFlowPosition({ x: clientX, y: clientY });
-    const localX = flow.x - node.position.x;
-    const localY = flow.y - node.position.y;
+    // 累加 parent 链，得到节点左上角绝对坐标（子节点 position 是相对的）
+    let originX = node.position.x;
+    let originY = node.position.y;
+    let pid = node.parentId;
+    while (pid) {
+      const parent = getNode(pid);
+      if (!parent) break;
+      originX += parent.position.x;
+      originY += parent.position.y;
+      pid = parent.parentId;
+    }
+    const localX = flow.x - originX;
+    const localY = flow.y - originY;
     const patch = param.fromPointer({
       w: width,
       h: height,
@@ -169,12 +188,18 @@ export default memo(function CellNode({
   width,
   height,
   isConnectable,
+  dragging,
 }: NodeProps<MindCell>) {
   const mode = useWorkspaceStore((s) => s.mode);
   const followRef = useWorkspaceStore((s) => s.followRef);
+  const updateNodeData = useWorkspaceStore((s) => s.updateNodeData);
   const graphs = useWorkspaceStore((s) => s.graphs);
+  const isDragGhost = useWorkspaceStore((s) => s.dragGhostIds.has(id));
   const connectionInProgress = useConnection((c) => c.inProgress);
   const [hovered, setHovered] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(data.label);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const shapeName = String(data.style?.shape ?? 'roundRect');
   const shape = getShape(shapeName);
@@ -182,28 +207,120 @@ export default memo(function CellNode({
   const h = height ?? shape.defaultSize.h;
   const style = { ...shape.defaultStyle, ...data.style };
   const visual = readStyle(style, { w, h });
-  const isTable = shape.renderMode === 'dom' || shapeName === 'table';
+  const isTable = shapeName === 'table';
+  const isTableCell = shapeName === 'tableCell';
   const tableData = isTable
-    ? normalizeTable(
-        data.table ?? shape.defaultTable ?? defaultTableData(),
-        Math.max(1, h - tableStartSize(style)),
+    ? normalizeTableMeta(
+        data.table ?? shape.defaultTable ?? defaultTableMeta(),
+        Math.max(1, h - containerStartSize(style)),
       )
     : undefined;
   const ports =
-    data.ports ?? resolveShapePorts(shape, w, h, style, isTable ? { table: tableData } : undefined);
+    data.ports ??
+    resolveShapePorts(shape, w, h, style, isTable ? { table: tableData } : undefined);
   const browse = mode === 'browse';
   const editable = mode === 'edit';
   const locked = Boolean(data.locked);
+  const asContainer = style.container === true;
   // 连接点：未选中时悬停，或连线进行中；尺寸/圆角拖拽点：仅选中
   const showPorts =
     editable &&
     visual.connectable &&
     !locked &&
     (connectionInProgress || (hovered && !selected));
-  const showResize = editable && selected && !locked && visual.resizable;
-  const showParamHandles = showResize && Boolean(shape.params?.length) && !isTable;
+  const showResize = editable && selected && !locked && visual.resizable && !isTableCell;
+  const showParamHandles = showResize && Boolean(shape.params?.length);
+  const isSwimlane = shapeName === 'swimlane';
   const labelArea = shape.labelArea?.(w, h);
   const subgraph = data.subgraphId ? graphs[data.subgraphId] : undefined;
+  const headerH = containerStartSize(style);
+  const canInlineEdit = editable && !locked && !browse;
+
+  useEffect(() => {
+    if (!selected) setEditing(false);
+  }, [selected]);
+
+  useEffect(() => {
+    if (!editing) return;
+    setDraft(data.label);
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 0);
+    return () => window.clearTimeout(t);
+    // 仅进入编辑态时同步草稿，避免输入过程被外部 label 冲掉
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+
+  // 拖拽中只画边框占位，避免 SVG/文字每帧重绘
+  if (isDragGhost || dragging) {
+    return (
+      <div
+        className="pointer-events-none relative box-border border-2 border-dashed border-accent/70 bg-accent/5"
+        style={{
+          width: w,
+          height: h,
+          opacity: visual.opacity,
+          transform: [
+            visual.rotation ? `rotate(${visual.rotation}deg)` : '',
+            visual.flipH ? 'scaleX(-1)' : '',
+            visual.flipV ? 'scaleY(-1)' : '',
+          ]
+            .filter(Boolean)
+            .join(' ') || undefined,
+        }}
+      >
+        {ports.map((p) => {
+          const left = p.x * w + (p.dx ?? 0);
+          const top = p.y * h + (p.dy ?? 0);
+          const handleStyle = {
+            left,
+            top,
+            transform: 'translate(-50%, -50%)',
+            opacity: 0,
+            pointerEvents: 'none' as const,
+          };
+          return (
+            <Fragment key={p.id}>
+              <Handle
+                id={p.id}
+                type="target"
+                position={p.side}
+                isConnectable={false}
+                className="!size-2.5 !rounded-full !border-accent !bg-surface-3"
+                style={handleStyle}
+              />
+              <Handle
+                id={p.id}
+                type="source"
+                position={p.side}
+                isConnectable={false}
+                className="!size-2 !rounded-full !border-accent !bg-accent"
+                style={handleStyle}
+              />
+            </Fragment>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function commitEdit() {
+    const next = draft;
+    setEditing(false);
+    if (next !== data.label) updateNodeData(id, { label: next });
+  }
+
+  function cancelEdit() {
+    setEditing(false);
+    setDraft(data.label);
+  }
+
+  function startEdit(e: React.MouseEvent) {
+    if (!canInlineEdit || data.subgraphId) return;
+    e.stopPropagation();
+    setEditing(true);
+  }
 
   const d = shape.path(w, h, style);
 
@@ -287,6 +404,7 @@ export default memo(function CellNode({
         className="relative"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onDoubleClick={startEdit}
         style={{
           width: w,
           height: h,
@@ -300,26 +418,105 @@ export default memo(function CellNode({
             .join(' ') || undefined,
         }}
       >
-        {isTable && tableData ? (
-          <TableGrid
-            nodeId={id}
-            width={w}
-            height={h}
-            label={data.label}
-            style={style}
-            table={tableData}
-            selected={Boolean(selected)}
-            editable={editable}
-            locked={locked}
-            strokeColor={
-              data.subgraphId || selected ? 'var(--color-accent)' : visual.strokeColor
-            }
-            fillColor={visual.fillColor}
-            fontColor={visual.fontColor}
-            fontSize={visual.fontSize}
-            strokeWidth={visual.strokeWidth}
+        {editing && (
+          <textarea
+            ref={inputRef}
+            className="nodrag nopan nowheel absolute z-30 resize-none rounded-sm border border-accent bg-surface-2 px-1.5 py-1 text-fg outline-none"
+            style={{
+              left: isTable || asContainer ? 2 : labelLeft,
+              top: isTable || asContainer ? 2 : labelTop,
+              width: isTable || asContainer ? Math.max(40, w - 4) : Math.max(40, labelW),
+              height:
+                isTable || asContainer
+                  ? Math.max(24, headerH > 0 ? headerH - 4 : Math.min(72, h - 4))
+                  : Math.max(24, labelH),
+              color: visual.fontColor,
+              fontSize: visual.fontSize,
+              fontFamily: visual.fontFamily || undefined,
+              fontWeight: visual.bold ? 600 : 500,
+              textAlign: visual.align as 'left' | 'center' | 'right',
+            }}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitEdit}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelEdit();
+              } else if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                commitEdit();
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
           />
-        ) : (
+        )}
+        {isTable || asContainer ? (
+          <div
+            className="pointer-events-none absolute inset-0 overflow-visible"
+            style={{
+              // 容器主体保持透明，避免盖住 parentId 子节点；仅边框 + 可选标题栏
+              background: 'transparent',
+              border: `${visual.strokeWidth}px ${
+                visual.dashed && !isSwimlane && !isTable ? 'dashed' : 'solid'
+              } ${selected || data.subgraphId ? 'var(--color-accent)' : visual.strokeColor}`,
+              borderRadius: 2,
+              boxSizing: 'border-box',
+            }}
+          >
+            {headerH > 0 && (
+              <div
+                className="relative flex items-center truncate px-2"
+                style={{
+                  height: headerH,
+                  boxSizing: 'border-box',
+                  borderBottom: `1px solid ${
+                    selected || data.subgraphId ? 'var(--color-accent)' : visual.strokeColor
+                  }`,
+                  paddingLeft: Math.max(8, padL),
+                  paddingRight: Math.max(8, padR),
+                  justifyContent:
+                    visual.align === 'left'
+                      ? 'flex-start'
+                      : visual.align === 'right'
+                        ? 'flex-end'
+                        : 'center',
+                  color: visual.fontColor,
+                  fontSize: visual.fontSize,
+                  fontFamily: visual.fontFamily || undefined,
+                  fontWeight: visual.bold ? 600 : 500,
+                  fontStyle: visual.italic ? 'italic' : undefined,
+                  textDecoration: visual.underline ? 'underline' : undefined,
+                  textAlign: visual.align as 'left' | 'center' | 'right',
+                  background: visual.labelBgOn
+                    ? visual.labelBackgroundColor
+                    : visual.fillColor,
+                  textShadow: visual.textShadow ? '0 1px 2px rgba(0,0,0,.45)' : undefined,
+                  whiteSpace: visual.whiteSpace === 'nowrap' ? 'nowrap' : 'pre-wrap',
+                }}
+              >
+                {editing
+                  ? '\u00a0'
+                  : data.label || (isTable ? '表格' : isSwimlane ? '泳道' : '容器')}
+              </div>
+            )}
+            {asContainer && (
+              <div
+                className="absolute inset-x-1 bottom-1 rounded-sm border border-dashed border-accent/30"
+                style={{
+                  top: headerH + 4,
+                  backgroundColor: visual.fillColor,
+                  opacity: isSwimlane || isTable ? 0.2 : 0.25,
+                }}
+              />
+            )}
+          </div>
+        ) : null}
+
+        {!isTable && !asContainer ? (
           <>
         <svg
           width={w}
@@ -458,7 +655,7 @@ export default memo(function CellNode({
                     : undefined
                 }
               >
-                {data.label || '未命名'}
+                {editing ? '\u00a0' : data.label || '未命名'}
               </span>
             </div>
             {data.subgraphId && (
@@ -469,7 +666,7 @@ export default memo(function CellNode({
           </div>
         </div>
           </>
-        )}
+        ) : null}
 
         {showParamHandles &&
           shape.params!.map((param) => (

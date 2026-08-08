@@ -320,6 +320,80 @@ export default function FormatPanel() {
           />
           可连接
         </label>
+        {shapeName !== 'tableCell' && (
+          <label className="flex items-center gap-2 text-sm text-fg-mute">
+            <input
+              type="checkbox"
+              disabled={shapeName === 'table' || shapeName === 'group' || shapeName === 'swimlane'}
+              checked={style.container === true}
+              onChange={(e) => updateNodeStyle(node.id, { container: e.target.checked })}
+            />
+            容器
+            {(shapeName === 'table' || shapeName === 'group' || shapeName === 'swimlane') && (
+              <span className="text-[11px] text-fg-faint">（此形状固定）</span>
+            )}
+          </label>
+        )}
+        {style.container === true && (
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-xs text-fg-mute">
+              <span>标题栏高度</span>
+              <span className="font-mono text-fg-faint">{Number(style.startSize ?? 0)}</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={64}
+              step={1}
+              className="w-full accent-[var(--color-accent)]"
+              value={Number(style.startSize ?? 0)}
+              onChange={(e) =>
+                updateNodeStyle(node.id, { startSize: Number(e.target.value) })
+              }
+            />
+          </label>
+        )}
+        {style.container === true && shapeName !== 'table' && (
+          <>
+            <label className="block">
+              <span className="mb-1 block text-xs text-fg-mute">子节点排布</span>
+              <Select
+                aria-label="子节点排布"
+                value={String(style.childLayout ?? '')}
+                onChange={(v) =>
+                  updateNodeStyle(node.id, {
+                    childLayout: v,
+                  })
+                }
+                display={
+                  String(style.childLayout) === 'treeLayout'
+                    ? '垂直树'
+                    : String(style.childLayout) === 'horizontalTree'
+                      ? '水平树'
+                      : '手动'
+                }
+                options={[
+                  { value: '', label: '手动' },
+                  { value: 'treeLayout', label: '垂直树' },
+                  { value: 'horizontalTree', label: '水平树' },
+                ]}
+              />
+            </label>
+            {(String(style.childLayout) === 'treeLayout' ||
+              String(style.childLayout) === 'horizontalTree') && (
+              <label className="flex items-center gap-2 text-sm text-fg-mute">
+                <input
+                  type="checkbox"
+                  checked={style.resizeParent !== false}
+                  onChange={(e) =>
+                    updateNodeStyle(node.id, { resizeParent: e.target.checked })
+                  }
+                />
+                随子树撑开容器
+              </label>
+            )}
+          </>
+        )}
       </Section>
     </div>
   );

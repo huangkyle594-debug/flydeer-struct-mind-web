@@ -66,6 +66,7 @@ export default function StructurePanel({ editable }: { editable: boolean }) {
   const insertTableCol = useWorkspaceStore((s) => s.insertTableCol);
   const removeTableRow = useWorkspaceStore((s) => s.removeTableRow);
   const removeTableCol = useWorkspaceStore((s) => s.removeTableCol);
+  const reflowChildLayout = useWorkspaceStore((s) => s.reflowChildLayout);
 
   const graph = activeGraphId ? graphs[activeGraphId] : null;
   const node = graph?.nodes.find((n) => n.id === selectedNodeId);
@@ -372,6 +373,43 @@ export default function StructurePanel({ editable }: { editable: boolean }) {
               }
             />
           </label>
+        </Section>
+      )}
+
+      {!isTable && style.container === true && (
+        <Section title="容器">
+          <p className="font-mono text-[11px] text-fg-faint">
+            可将节点拖入此区域；删除时可选级联或解除从属
+          </p>
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-xs text-fg-mute">
+              <span>标题栏高度</span>
+              <span className="font-mono text-fg-faint">{Number(style.startSize ?? 0)}</span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={64}
+              step={1}
+              disabled={!canEdit}
+              className="w-full accent-[var(--color-accent)] disabled:opacity-40"
+              value={Number(style.startSize ?? 0)}
+              onChange={(e) =>
+                updateNodeStyle(node.id, { startSize: Number(e.target.value) })
+              }
+            />
+          </label>
+          {(String(style.childLayout) === 'treeLayout' ||
+            String(style.childLayout) === 'horizontalTree') && (
+            <button
+              type="button"
+              disabled={!canEdit}
+              className={btnCls}
+              onClick={() => reflowChildLayout(node.id)}
+            >
+              重新排布子树
+            </button>
+          )}
         </Section>
       )}
 

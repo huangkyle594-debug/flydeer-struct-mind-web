@@ -30,25 +30,18 @@ export interface MindCellData extends Record<string, unknown> {
   ref?: NodeRef;
   ports?: PortConstraint[];
   locked?: boolean;
-  /** 表格网格（仅 shape=table） */
+  /** 表格布局元数据（仅 shape=table；单元格为 parentId 子节点） */
   table?: TableData;
 }
 
-/** 表格单元格 */
-export interface TableCellData {
-  text: string;
-  style?: StyleDict;
-}
-
-/** 内嵌表格模型（行优先 cells） */
+/** 表格布局元数据：行列与尺寸；单元格内容在子 MindCell 上 */
 export interface TableData {
   cols: number;
   rows: number;
-  /** 列宽比例，和为 1 */
+  /** 列宽比例，长度 = cols，和为 1；缺省均分 */
   colWidths?: number[];
-  /** 行高 px */
+  /** 行高 px，长度 = rows；缺省均分内容区高度 */
   rowHeights?: number[];
-  cells: TableCellData[];
 }
 
 /** 统一 cell 节点。React Flow type 固定为 'cell'（text/group 第二期） */

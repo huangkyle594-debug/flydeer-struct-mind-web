@@ -1,93 +1,40 @@
-import type { PortConstraint, StyleDict, TableCellData, TableData } from '../types';
-import { Position } from '@xyflow/react';
+import type { StyleDict, TableData } from '../types';
+import type { MindNode } from '../types';
+import { getShape } from './shapes';
+import { containerStartSize, nodeSize } from './containerUtils';
 
-export function emptyCell(text = ''): TableCellData {
-  return { text };
-}
-
-export function createTableGrid(rows: number, cols: number, fill: string[][] = []): TableData {
+export function createTableMeta(rows: number, cols: number): TableData {
   const r = Math.max(1, Math.floor(rows));
   const c = Math.max(1, Math.floor(cols));
-  const cells: TableCellData[] = [];
-  for (let i = 0; i < r; i++) {
-    for (let j = 0; j < c; j++) {
-      cells.push(emptyCell(fill[i]?.[j] ?? ''));
-    }
-  }
   return {
     rows: r,
     cols: c,
     colWidths: Array.from({ length: c }, () => 1 / c),
     rowHeights: undefined,
-    cells,
   };
 }
 
-/** 默认 3×3 表格 */
-export function defaultTableData(): TableData {
-  return createTableGrid(3, 3, [
-    ['A1', 'B1', 'C1'],
-    ['A2', 'B2', 'C2'],
-    ['A3', 'B3', 'C3'],
-  ]);
+export function defaultTableMeta(): TableData {
+  return createTableMeta(3, 3);
 }
 
-/** ER 风格实体表：1 列，首行偏表头文案 */
-export function defaultEntityTableData(): TableData {
-  return createTableGrid(4, 1, [['主键 id'], ['name'], ['created_at'], ['updated_at']]);
+export function defaultEntityTableMeta(): TableData {
+  return createTableMeta(4, 1);
 }
 
-export function tableStartSize(style: StyleDict): number {
-  const raw = Number(style.startSize ?? 0);
-  if (!Number.isFinite(raw) || raw <= 0) return 0;
-  return Math.round(raw);
-}
-
-/** 规范化行列 / 宽高比例 / 单元格数量 */
-export function normalizeTable(
-  raw: TableData | undefined,
-  contentHeight: number,
-): TableData {
+export function normalizeTableMeta(raw: TableData | undefined, contentHeight: number): TableData {
   const rows = Math.max(1, Math.floor(raw?.rows ?? 1));
   const cols = Math.max(1, Math.floor(raw?.cols ?? 1));
-  const need = rows * cols;
-  const src = raw?.cells ?? [];
-  const cells: TableCellData[] = [];
-  for (let i = 0; i < need; i++) {
-    const c = src[i];
-    cells.push(c ? { text: String(c.text ?? ''), ...(c.style ? { style: { ...c.style } } : {}) } : emptyCell());
-  }
 
   let colWidths = raw?.colWidths?.slice(0, cols);
   if (!colWidths || colWidths.length !== cols) {
     colWidths = Array.from({ length: cols }, () => 1 / cols);
   } else {
-    const sum = colWidths.reduce((a, b) => a + (Number.isFinite(b) && b > 0 ? b : 0), 0);
-    if (sum <= 0) {
-      colWidths = Array.from({ length: cols }, () => 1 / cols);
-    } else {
-      colWidths = colWidths.map((w) => (Number.isFinite(w) && w > 0 ? w : 0) / sum);
-      // 零宽列补最小份额
-      const min = 0.04;
-      let deficit = 0;
-      colWidths = colWidths.map((w) => {
-        if (w < min) {
-          deficit += min - w;
-          return min;
-        }
-        return w;
-      });
-      if (deficit > 0) {
-        const flexible = colWidths.map((w, i) => (w > min ? i : -1)).filter((i) => i >= 0);
-        const take = flexible.length ? deficit / flexible.length : 0;
-        colWidths = colWidths.map((w, i) => (flexible.includes(i) ? Math.max(min, w - take) : w));
-        const s2 = colWidths.reduce((a, b) => a + b, 0);
-        colWidths = colWidths.map((w) => w / s2);
-      }
-    }
+    const sum = colWidths.reduce((a, b) => a + (Number.isFinite(b) && b > 0 ? b : 0), 0) || 1;
+    colWidths = colWidths.map((w) => (Number.isFinite(w) && w > 0 ? w : 0) / sum);
   }
 
-  const bodyH = Math.max(rows * 16, contentHeight);
+  const bodyH = Math.max(rows * 20, contentHeight);
   let rowHeights = raw?.rowHeights?.slice(0, rows);
   if (!rowHeights || rowHeights.length !== rows) {
     const each = bodyH / rows;
@@ -101,18 +48,17 @@ export function normalizeTable(
     }
   }
 
-  return { rows, cols, colWidths, rowHeights, cells };
+  return { rows, cols, colWidths, rowHeights };
 }
 
-/** 整体高度变化时按比例缩放行高 */
-export function scaleTableRowHeights(
+export function scaleTableMetaHeights(
   table: TableData,
   prevContentH: number,
   nextContentH: number,
 ): TableData {
-  const normalized = normalizeTable(table, prevContentH);
+  const normalized = normalizeTableMeta(table, prevContentH);
   if (prevContentH <= 0 || nextContentH <= 0) {
-    return normalizeTable(normalized, nextContentH);
+    return normalizeTableMeta(normalized, nextContentH);
   }
   const scale = nextContentH / prevContentH;
   return {
@@ -121,35 +67,86 @@ export function scaleTableRowHeights(
   };
 }
 
-export function cellIndex(table: TableData, row: number, col: number): number {
-  return row * table.cols + col;
+export function isTableCellNode(node: MindNode): boolean {
+  return String(node.data.style?.shape) === 'tableCell';
 }
 
-/** 外框四向 + 每行左右中点 */
-export function buildTablePorts(
-  _w: number,
-  h: number,
-  style: StyleDict,
-  table: TableData,
-): PortConstraint[] {
-  const start = tableStartSize(style);
-  const contentH = Math.max(1, h - start);
-  const t = normalizeTable(table, contentH);
-  const ports: PortConstraint[] = [
-    { id: 'n', x: 0.5, y: 0, side: Position.Top },
-    { id: 'e', x: 1, y: 0.5, side: Position.Right },
-    { id: 's', x: 0.5, y: 1, side: Position.Bottom },
-    { id: 'w', x: 0, y: 0.5, side: Position.Left },
-  ];
+export function cellRow(style: StyleDict | undefined): number {
+  const v = Number(style?.cellRow ?? 0);
+  return Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+}
 
-  let y = start;
-  const heights = t.rowHeights ?? Array.from({ length: t.rows }, () => contentH / t.rows);
-  for (let i = 0; i < t.rows; i++) {
-    const rh = heights[i] ?? contentH / t.rows;
-    const midY = (y + rh / 2) / h;
-    ports.push({ id: `r${i}w`, x: 0, y: midY, side: Position.Left });
-    ports.push({ id: `r${i}e`, x: 1, y: midY, side: Position.Right });
-    y += rh;
+export function cellCol(style: StyleDict | undefined): number {
+  const v = Number(style?.cellCol ?? 0);
+  return Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
+}
+
+/** 按 table.meta 摆放并设定子单元格宽高（相对父坐标） */
+export function layoutTableCells(tableNode: MindNode, cells: MindNode[]): MindNode[] {
+  const start = containerStartSize(tableNode.data.style);
+  const { w, h } = nodeSize(tableNode);
+  const contentH = Math.max(1, h - start);
+  const meta = normalizeTableMeta(tableNode.data.table, contentH);
+  const colWidths = meta.colWidths!;
+  const rowHeights = meta.rowHeights!;
+
+  const colX: number[] = [];
+  let x = 0;
+  for (let c = 0; c < meta.cols; c++) {
+    colX.push(x);
+    x += colWidths[c]! * w;
   }
-  return ports;
+  const rowY: number[] = [];
+  let y = start;
+  for (let r = 0; r < meta.rows; r++) {
+    rowY.push(y);
+    y += rowHeights[r]!;
+  }
+
+  return cells.map((cell) => {
+    const r = Math.min(meta.rows - 1, cellRow(cell.data.style));
+    const c = Math.min(meta.cols - 1, cellCol(cell.data.style));
+    const cw = Math.max(24, colWidths[c]! * w);
+    const ch = Math.max(16, rowHeights[r]!);
+    return {
+      ...cell,
+      parentId: tableNode.id,
+      extent: 'parent' as const,
+      position: { x: colX[c]!, y: rowY[r]! },
+      width: cw,
+      height: ch,
+      initialWidth: cw,
+      initialHeight: ch,
+      style: { ...cell.style, width: cw, height: ch },
+      data: {
+        ...cell.data,
+        style: {
+          ...cell.data.style,
+          shape: 'tableCell',
+          cellRow: r,
+          cellCol: c,
+          resizable: false,
+          rotatable: false,
+          movable: false,
+        },
+      },
+    };
+  });
+}
+
+export function emptyTableCellLabel(row: number, col: number): string {
+  const letter = String.fromCharCode(65 + (col % 26));
+  return `${letter}${row + 1}`;
+}
+
+/** 读取表格下的单元格子节点 */
+export function getTableCellChildren(nodes: MindNode[], tableId: string): MindNode[] {
+  return nodes.filter((n) => n.parentId === tableId && isTableCellNode(n));
+}
+
+export function tableContentHeight(node: MindNode): number {
+  const start = containerStartSize(node.data.style);
+  const shape = getShape('table');
+  const h = node.height ?? shape.defaultSize.h;
+  return Math.max(1, h - start);
 }

@@ -169,6 +169,17 @@ export default function TextStylePanel() {
 
   return (
     <div className="space-y-4 p-4">
+      {(String(style.shape) === 'table' || style.container === true) && (
+        <p className="rounded-md border border-line bg-surface-1 px-2.5 py-2 text-[11px] leading-relaxed text-fg-faint">
+          当前选中的是容器/表格外框，文本样式作用于<strong className="text-fg-mute">标题栏</strong>
+          。要改格子里的字，请先点选某个单元格。
+        </p>
+      )}
+      {String(style.shape) === 'tableCell' && (
+        <p className="rounded-md border border-line bg-surface-1 px-2.5 py-2 text-[11px] leading-relaxed text-fg-faint">
+          当前为单元格，文本样式仅作用于本格。
+        </p>
+      )}
       <Section title="文本">
         <Select
           aria-label="字体"
