@@ -30,6 +30,25 @@ export interface MindCellData extends Record<string, unknown> {
   ref?: NodeRef;
   ports?: PortConstraint[];
   locked?: boolean;
+  /** 表格网格（仅 shape=table） */
+  table?: TableData;
+}
+
+/** 表格单元格 */
+export interface TableCellData {
+  text: string;
+  style?: StyleDict;
+}
+
+/** 内嵌表格模型（行优先 cells） */
+export interface TableData {
+  cols: number;
+  rows: number;
+  /** 列宽比例，和为 1 */
+  colWidths?: number[];
+  /** 行高 px */
+  rowHeights?: number[];
+  cells: TableCellData[];
 }
 
 /** 统一 cell 节点。React Flow type 固定为 'cell'（text/group 第二期） */
@@ -45,6 +64,8 @@ export interface NodeTemplate {
   label?: string;
   /** 有值则为子图入口节点 */
   subgraphId?: string;
+  /** 表格默认网格 */
+  table?: TableData;
 }
 
 export type MindEdge = Edge;

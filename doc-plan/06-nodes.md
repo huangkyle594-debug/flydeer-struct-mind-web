@@ -391,6 +391,181 @@ export type PerimeterFn = (
 
 内部指向与外部链接**互斥**（同一个 `ref` 字段），角标最多出现一个；其余能力彼此正交，可任意叠加。
 
+### 5.6 表格节点
+
+表格是复杂节点的第一项。目标场景：ER 实体表、属性清单、简单矩阵。不照搬「可在单元格里再塞子图元」的完整 draw.io 矩阵（那依赖容器 + `tableLayout`，见 5.1），先用**单 cell 内嵌网格**落地，数据结构预留升级到父子层级。
+
+#### 5.6.1 为何不直接抄 draw.io 三级父子
+
+draw.io 结构是：
+
+```
+table (container, childLayout=tableLayout)
+  └─ tableRow × N
+       └─ partialRectangle / cell × M
+```
+
+每一层都是独立 `mxCell`，靠 `parent` + 相对几何 + 布局器拼成网格。本项目尚未实现画布级 `parentId` 容器（5.1），若表格第一期就上三级父子，会被迫提前做：拖入命中、拓扑排序、子节点缩放联动、删除策略——成本过高。
+
+另有硬约束：`StyleDict` **只允许标量**（2.2 节），网格的 `cells[]` 不能塞进 `style`。单元格内容必须落在 `MindCellData` 的专用字段上。
+
+#### 5.6.2 取向：单 cell + `data.table`（第一期）
+
+| 决策 | 选择 | 理由 |
+| ---- | ---- | ---- |
+| React Flow `type` | 仍为 `cell` | 不新增节点类型，符合弱类型 cell |
+| 形状键 | `style.shape = 'table'` | 走注册表；`CellNode` 对 table 走 DOM 网格渲染而非 SVG path |
+| 网格数据 | `data.table: TableData` | 数组无法进 StyleDict；与 label/ref 同属内容层 |
+| 外观 | `style` 控制外框/标题栏/字色等 | 与普通节点格式面板一致 |
+| 连线 | 表外框端口 + 可选行级左右端口 | ER 连线落到「行」足够；单元格级连线留第二期 |
+| 升级路径 | 第二期容器就绪后，可把 `TableData` 展开为 row/cell 子节点 | 第一期导出格式保留 `data.table`，不强迫迁移 |
+
+```ts
+/** 挂在 MindCellData 上；缺省或 shape≠table 时忽略 */
+export interface TableData {
+  /** 列数 ≥ 1 */
+  cols: number;
+  /** 行数 ≥ 1（含表头行时也计入） */
+  rows: number;
+  /**
+   * 列宽比例，长度 = cols，各项 > 0 且和为 1。
+   * 缺省均分。拖列宽分隔条时改写。
+   */
+  colWidths?: number[];
+  /**
+   * 行高（px）。长度 = rows。缺省均分「表格内容区高度」。
+   * 内容区高度 = node.height - startSize（标题栏）。
+   */
+  rowHeights?: number[];
+  /** 行优先，长度必须 = rows * cols */
+  cells: TableCellData[];
+}
+
+export interface TableCellData {
+  /** 单元格文本；第一期纯文本，html 随 5.4 第二期 */
+  text: string;
+  /** 单元格级样式覆写（fillColor / align / font* 等），未知 key 保留 */
+  style?: StyleDict;
+}
+```
+
+`MindCellData` 增补：
+
+```ts
+export interface MindCellData {
+  // ...现有字段
+  /** 仅 shape=table 时有意义 */
+  table?: TableData;
+}
+```
+
+外框与标题栏仍用 style：
+
+| key | 类型 | 说明 |
+| --- | --- | --- |
+| `shape` | `'table'` | |
+| `startSize` | number | 标题栏高度；`0` 表示无标题栏，此时 `label` 可不展示 |
+| `container` | boolean | 第一期固定 `false`（内嵌网格，不接子节点） |
+| 填充/描边/字体 | 同通用节点 | 作用于外框与默认单元格；单元格 `style` 可覆写 |
+
+`label` = 标题栏文案（`startSize > 0` 时）。单元格文本只存在 `table.cells[].text`，不占用 `label`。
+
+#### 5.6.3 渲染
+
+`ShapeDef` 为 table 增加渲染模式（或 `CellNode` 内按 shape 分支，效果等价）：
+
+```
+┌─────────────────────────────┐  ← 外框 stroke / 可选标题栏 (startSize)
+│  label（标题）               │
+├─────────┬─────────┬─────────┤
+│  cell   │  cell   │  cell   │  ← DOM grid；行高/列宽来自 TableData
+├─────────┴─────────┴─────────┤
+│  ...                        │
+└─────────────────────────────┘
+```
+
+- 外框可用 SVG rect 或 CSS border，与选中高亮、阴影走现有 `readStyle`。
+- 网格用 CSS Grid / table，保证文本选中、双击编辑命中单元格。
+- **不要**把整张表画成一条 SVG path——单元格交互会很难做。
+
+默认模板（形状库拖入）：
+
+| 模板 | 尺寸 | 结构 |
+| ---- | ---- | ---- |
+| 表格 | 240×160 | 3×3，无标题或短标题「表格」 |
+| 实体表（可选） | 200×140 | `startSize=28`，1 列表头 + 3 行属性，行左右可连线 |
+
+#### 5.6.4 连接点
+
+```ts
+function tablePorts(w, h, style, table: TableData): PortConstraint[]
+```
+
+1. **外框**：四向中点（`n/e/s/w`），与普通节点一致。
+2. **行级（可选，默认开）**：每一内容行左右中点 `r{i}w` / `r{i}e`，`y` 由 `startSize + ΣrowHeights` 动态计算。用于 ER「字段行」连线。
+3. 单元格四边端口：**不做**（第一期）。
+
+端口 id 稳定规则：行增删时，被删行的 id 消失；既有边的 `sourceHandle` 若失效，连线时降级到外框 `e`/`w`（与 4.2 节「找不到端口则降级」一致）。
+
+#### 5.6.5 交互
+
+| 操作 | 行为 |
+| ---- | ---- |
+| 选中表格 | React Flow 选中该 cell；显示 NodeResizer；显示列宽分隔条（编辑模式） |
+| 单击单元格 | UI 态 `editingCell: { nodeId, row, col }`（**不是** RF 多选）；高亮单元格 |
+| 双击单元格 | 进入原地编辑 `cells[i].text`；Enter 确认，Esc 取消 |
+| 双击标题栏 | 编辑 `label`（与普通节点一致） |
+| 拖列宽分隔条 | 改写相邻两列的 `colWidths`，和保持 1 |
+| 拖行高分隔条 | 改写 `rowHeights[i]`，同步调整 `node.height` 或压缩其它行（推荐：改总高） |
+| 整体缩放 | NodeResizer 改 `width/height`；列宽比例不变，行高按比例缩放或保持 px（取**比例缩放行高**，避免裁切） |
+| 增删行列 | 结构面板或右键：在选中行/列旁插入、删除；至少保留 1×1 |
+| 删除表格节点 | 整节点删除；无子节点问题 |
+| 锁定 | `locked` 禁止改几何与单元格编辑 |
+
+浏览模式：单元格不可编辑，可选中表格整体，行端口可连线（若 `connectable`）。
+
+#### 5.6.6 布局不变量
+
+保存与渲染前规范化：
+
+1. `cols ≥ 1`、`rows ≥ 1`；`cells.length === rows * cols`，不足补 `{ text: '' }`，多余截断。
+2. `colWidths` 缺省或长度不对 → 均分并归一化和为 1。
+3. `rowHeights` 缺省 → 均分内容区高度；若与 `node.height - startSize` 总和差 > 1px，按比例缩放行高以贴合。
+4. `shape !== 'table'` 时忽略 `data.table`（保留字段不删，符合「未知/不用的数据原样保留」）。
+
+#### 5.6.7 与容器模型的关系（第二期预留）
+
+容器（5.1）落地后，可选升级：
+
+```
+table cell (container=true, childLayout=tableLayout)
+  └─ 每行一个子 cell (shape=tableRow)
+       └─ 每格一个子 cell (shape=tableCell)
+```
+
+第一期的 `data.table` **不强制迁移**：简单表继续用内嵌模型；需要「格子里再放节点」时再转为父子表。转换器作为显式操作（「转为容器表」），不做静默升级。
+
+#### 5.6.8 实现清单（表格第一期）
+
+| 项 | 说明 |
+| -- | ---- |
+| `src/types` | `TableData` / `TableCellData`；`MindCellData.table?` |
+| `src/flow/shapes/table.ts` | 注册 `table`；`ports` 动态函数读 `table` |
+| `src/flow/TableGrid.tsx` | 网格 DOM + 单元格编辑 + 列/行分隔条 |
+| `CellNode.tsx` | `shape==='table'` 时渲染 `TableGrid`，隐藏普通 path 标签区 |
+| `NodePalette` | 「表格」条目；可选「实体表」模板 |
+| `workspaceStore` | `updateTableCell` / `insertTableRow` / `insertTableCol` / `removeTableRow` / `removeTableCol` / `setTableColWidths`；`addNode` 模板带默认 `table` |
+| `StructurePanel` 或右键 | 增删行列入口 |
+| `importExport` | `table` 随节点原样导入导出；id 重映射不涉及 table 内部 |
+
+#### 5.6.9 非目标（本表第一期不做）
+
+- 单元格合并 / 拆分
+- 单元格内嵌子节点
+- 富文本单元格（等 5.4）
+- 表格与泳道混用的自动矩阵布局
+- 从 Excel / CSV 粘贴导入（可后续加）
+
 ---
 
 
@@ -855,8 +1030,8 @@ cell 序列化为 JSON 放进剪贴板（`text/plain` 存人类可读摘要，�
 | 期   | 目标        | 内容                                                                                                            |
 | --- | --------- | ------------------------------------------------------------------------------------------------------------- |
 | 一   | 模型落地，能力对齐 | 统一 cell 模型；内置几何形状（8 种）；固定端口（四向）；形状库面板；格式面板基础项（填充/描边/字体）；**指向全链路**（两类数据、角标、双 Tab 选择器、跳转与开链、协议白名单、失败提示）         |
-| 二   | 表达力       | 扩展几何形状（note/document/cylinder/callout/subprocess）；浮动连接 + perimeter；容器与分组；泳道；富文本标签 + sanitize；右键菜单；复制粘贴与格式刷；旋转 |
-| 三   | 可扩展与规模    | Stencil JSON 解释器；用户自定义形状库（后端）；乐观锁 `rev`；自定义边样式与路由                                                             |
+| 二   | 表达力       | 扩展几何形状（note/document/cylinder/callout/subprocess）；浮动连接 + perimeter；**表格节点（内嵌网格 `data.table`）**；容器与分组；泳道；富文本标签 + sanitize；右键菜单；复制粘贴与格式刷；旋转 |
+| 三   | 可扩展与规模    | Stencil JSON 解释器；用户自定义形状库（后端）；乐观锁 `rev`；自定义边样式与路由；可选「内嵌表 → 容器表」升级 |
 
 
 指向放在第一期，是因为它是本项目的产品差异点；放弃校验之后它的实现成本也不高——数据、一个角标、一个选择器、一次跳转，没有索引与一致性维护。外部链接与内部指向共用这套壳，增量只有一个 Tab、一次 URL 校验和一次 `window.open`。
@@ -906,6 +1081,7 @@ cell 序列化为 JSON 放进剪贴板（`text/plain` 存人类可读摘要，�
 | 指向目标校验      | 不校验，点击时报错                       | 后端零改动：无索引表、无跨图查询、无级联                                   |
 | 外链协议        | 白名单 `http` / `https`，写入与渲染各校验一次 | 图集可发布给陌生人浏览，`javascript:` 即存储型 XSS；后端透传不校验，前端不能信任读到的数据 |
 | 节点存储粒度      | 图为单位全量 JSON                     | 与现有编辑与保存模型一致；开放 schema 存不进关系表                          |
+| 表格第一期       | 单 cell + `data.table` 内嵌网格         | StyleDict 不能存数组；容器未就绪前避免三级父子；预留升级到 tableRow/cell     |
 
 
 后端接口设计见 [07-graph-api.md](./07-graph-api.md)。

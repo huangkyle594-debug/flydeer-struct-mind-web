@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
-import { ReactFlowProvider, type XYPosition } from '@xyflow/react';
+import { ReactFlowProvider } from '@xyflow/react';
 import type { Atlas, AtlasListEntry } from '../types';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { canEditAtlas } from '../services/mockApi';
@@ -14,7 +14,6 @@ import DeleteConfirmModal from '../features/workspace/DeleteConfirmModal';
 import NodePalette from '../features/workspace/NodePalette';
 import CanvasArea from '../features/workspace/CanvasArea';
 import NodeDetailDrawer from '../features/workspace/NodeDetailDrawer';
-import GraphLinkModal from '../features/workspace/GraphLinkModal';
 
 export default function WorkspacePage() {
   const { atlasId } = useParams<{ atlasId: string }>();
@@ -30,14 +29,11 @@ export default function WorkspacePage() {
   const loadAtlas = useWorkspaceStore((s) => s.loadAtlas);
   const reset = useWorkspaceStore((s) => s.reset);
   const openGraph = useWorkspaceStore((s) => s.openGraph);
-  const addNode = useWorkspaceStore((s) => s.addNode);
   const goBackNav = useWorkspaceStore((s) => s.goBackNav);
   const navHistoryLen = useWorkspaceStore((s) => s.navHistory.length);
   const requestLeave = useWorkspaceStore((s) => s.requestLeave);
 
   const [notFound, setNotFound] = useState(false);
-  /** 拖入/点击图节点时暂存落点，待选择链接目标后创建 */
-  const [pendingGraphNodePos, setPendingGraphNodePos] = useState<XYPosition | null>(null);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
 
   useEffect(() => {
@@ -151,16 +147,11 @@ export default function WorkspacePage() {
           {mode === 'edit' && (
             <>
               <div className="hidden md:contents">
-                <NodePalette onRequestGraphNode={setPendingGraphNodePos} />
+                <NodePalette />
               </div>
               {mobilePaletteOpen && (
                 <div className="absolute inset-y-0 left-0 z-20 flex shadow-xl md:hidden">
-                  <NodePalette
-                    onRequestGraphNode={(pos) => {
-                      setMobilePaletteOpen(false);
-                      setPendingGraphNodePos(pos);
-                    }}
-                  />
+                  <NodePalette />
                 </div>
               )}
               <button
@@ -172,7 +163,7 @@ export default function WorkspacePage() {
             </>
           )}
 
-          <CanvasArea onRequestGraphNode={setPendingGraphNodePos} />
+          <CanvasArea />
           <NodeDetailDrawer />
         </div>
       </div>
@@ -188,25 +179,6 @@ export default function WorkspacePage() {
 
       <CloseConfirmModal />
       <DeleteConfirmModal />
-
-      <GraphLinkModal
-        open={pendingGraphNodePos !== null}
-        onClose={() => setPendingGraphNodePos(null)}
-        onSubmit={(graphId, graphName) => {
-          if (pendingGraphNodePos) {
-            addNode(
-              {
-                shape: 'roundRect',
-                label: graphName,
-                subgraphId: graphId,
-                defaultStyle: { fillColor: 'surface-2', strokeColor: 'accent' },
-              },
-              pendingGraphNodePos,
-            );
-          }
-          setPendingGraphNodePos(null);
-        }}
-      />
     </ReactFlowProvider>
   );
 }

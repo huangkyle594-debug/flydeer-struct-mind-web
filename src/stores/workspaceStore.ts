@@ -18,6 +18,7 @@ import type {
   NodeRef,
   NodeTemplate,
   StyleDict,
+  TableData,
   WorkMode,
   WorkspaceAtlas,
 } from '../types';
@@ -31,7 +32,15 @@ import {
 } from '../services/mockApi';
 import { ApiError } from '../lib/apiError';
 import { genId } from '../utils/id';
-import { getShape } from '../flow/shapes';
+import { clampShapeStyle, getShape } from '../flow/shapes';
+import {
+  cellIndex,
+  defaultTableData,
+  emptyCell,
+  normalizeTable,
+  scaleTableRowHeights,
+  tableStartSize,
+} from '../flow/tableUtils';
 import { isSafeHref } from '../utils/url';
 
 const SAVE_DEBOUNCE_MS = 400;
@@ -116,6 +125,20 @@ interface WorkspaceState {
   addNode: (template: NodeTemplate, position: XYPosition) => void;
   updateNodeData: (nodeId: string, patch: Partial<MindCellData>) => void;
   updateNodeStyle: (nodeId: string, patch: StyleDict) => void;
+  /** 更新显式几何（宽高 / 位置）；缩放后自动钳制 arcSize */
+  updateNodeGeometry: (
+    nodeId: string,
+    patch: { width?: number; height?: number; position?: XYPosition },
+  ) => void;
+  /** 调整节点层级：最前 / 最后 / 上移 / 下移 */
+  reorderNode: (nodeId: string, action: 'front' | 'back' | 'up' | 'down') => void;
+  updateTableCell: (nodeId: string, row: number, col: number, text: string) => void;
+  setTableColWidths: (nodeId: string, colWidths: number[]) => void;
+  setTableRowHeights: (nodeId: string, rowHeights: number[], nodeHeight?: number) => void;
+  insertTableRow: (nodeId: string, at: number) => void;
+  insertTableCol: (nodeId: string, at: number) => void;
+  removeTableRow: (nodeId: string, at: number) => void;
+  removeTableCol: (nodeId: string, at: number) => void;
   setNodeRef: (nodeId: string, ref: NodeRef) => void;
   clearNodeRef: (nodeId: string) => void;
   followRef: (ref: NodeRef) => Promise<void>;
@@ -158,19 +181,42 @@ function omitKeys(record: Record<string, true>, keys: string[]): Record<string, 
   return next;
 }
 
+function clampNodeShapeParams(node: MindNode): MindNode {
+  const shapeName = String(node.data.style?.shape ?? 'roundRect');
+  const shape = getShape(shapeName);
+  if (!shape.params?.length) return node;
+  const w = node.width ?? shape.defaultSize.w;
+  const h = node.height ?? shape.defaultSize.h;
+  const nextStyle = clampShapeStyle(shape, w, h, node.data.style);
+  if (nextStyle === node.data.style) return node;
+  return {
+    ...node,
+    data: { ...node.data, style: nextStyle },
+  };
+}
+
 function createCellFromTemplate(template: NodeTemplate, position: XYPosition): MindNode {
   const shape = getShape(template.shape);
   const size = template.defaultSize ?? shape.defaultSize;
   const style: StyleDict = {
-    shape: shape.name,
     ...shape.defaultStyle,
     ...template.defaultStyle,
+    // 形状一经创建不可改：强制写入注册表键名
+    shape: shape.name,
   };
+  const isTable = shape.name === 'table' || shape.renderMode === 'dom';
+  const table = isTable
+    ? normalizeTable(
+        template.table ?? shape.defaultTable ?? defaultTableData(),
+        Math.max(1, size.h - tableStartSize(style)),
+      )
+    : undefined;
   const data: MindCellData = {
     label: template.label ?? shape.title,
     description: '',
     style,
     ...(template.subgraphId ? { subgraphId: template.subgraphId } : {}),
+    ...(table ? { table } : {}),
   };
   return {
     id: genId('nod'),
@@ -179,6 +225,24 @@ function createCellFromTemplate(template: NodeTemplate, position: XYPosition): M
     width: size.w,
     height: size.h,
     data,
+  };
+}
+
+function patchNodeTable(
+  node: MindNode,
+  mutate: (table: TableData, contentH: number) => TableData,
+  height?: number,
+): MindNode {
+  if (String(node.data.style?.shape) !== 'table') return node;
+  const h = height ?? node.height ?? getShape('table').defaultSize.h;
+  const start = tableStartSize(node.data.style);
+  const contentH = Math.max(1, h - start);
+  const current = normalizeTable(node.data.table ?? defaultTableData(), contentH);
+  const nextTable = normalizeTable(mutate(current, contentH), contentH);
+  return {
+    ...node,
+    ...(height !== undefined ? { height } : {}),
+    data: { ...node.data, table: nextTable },
   };
 }
 
@@ -695,11 +759,53 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       });
     },
 
-    onNodesChange: (changes) =>
-      mutateActiveGraph(
-        (graph) => ({ nodes: applyNodeChanges(changes, graph.nodes) }),
-        changes.some((c) => c.type !== 'select'),
-      ),
+    onNodesChange: (changes) => {
+      const touch = changes.some((c) => c.type !== 'select');
+      mutateActiveGraph((graph) => {
+        const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+        const filtered = changes.filter((c) => {
+          if (!('id' in c) || !c.id) return true;
+          const node = byId.get(c.id);
+          if (!node) return true;
+          const locked = Boolean(node.data.locked);
+          const movable = node.data.style?.movable !== false;
+          if (locked && (c.type === 'position' || c.type === 'dimensions' || c.type === 'remove')) {
+            return false;
+          }
+          if (!movable && c.type === 'position') return false;
+          if (node.data.style?.resizable === false && c.type === 'dimensions') return false;
+          return true;
+        });
+        let nodes = applyNodeChanges(filtered, graph.nodes);
+        const dimChanged = new Set(
+          filtered.filter((c) => c.type === 'dimensions').map((c) => c.id),
+        );
+        if (dimChanged.size > 0) {
+          const prevById = new Map(graph.nodes.map((n) => [n.id, n]));
+          nodes = nodes.map((n) => {
+            if (!dimChanged.has(n.id)) return n;
+            let next = clampNodeShapeParams(n);
+            if (String(next.data.style?.shape) === 'table' && next.data.table) {
+              const prev = prevById.get(n.id);
+              const start = tableStartSize(next.data.style);
+              const prevH = prev?.height ?? next.height ?? 160;
+              const nextH = next.height ?? 160;
+              const prevContent = Math.max(1, prevH - start);
+              const nextContent = Math.max(1, nextH - start);
+              next = {
+                ...next,
+                data: {
+                  ...next.data,
+                  table: scaleTableRowHeights(next.data.table, prevContent, nextContent),
+                },
+              };
+            }
+            return next;
+          });
+        }
+        return { nodes };
+      }, touch);
+    },
 
     onEdgesChange: (changes) =>
       mutateActiveGraph(
@@ -718,19 +824,260 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     updateNodeData: (nodeId, patch) =>
       mutateActiveGraph((graph) => ({
-        nodes: graph.nodes.map((n) =>
-          n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n,
-        ),
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId) return n;
+          const next = { ...n.data, ...patch };
+          // 仅当 patch 显式带 key 且值为 undefined 时清除可选能力字段
+          if ('subgraphId' in patch && patch.subgraphId === undefined) delete next.subgraphId;
+          if ('ref' in patch && patch.ref === undefined) delete next.ref;
+          if ('locked' in patch && patch.locked === undefined) delete next.locked;
+          return { ...n, data: next };
+        }),
       })),
 
     updateNodeStyle: (nodeId, patch) =>
       mutateActiveGraph((graph) => ({
-        nodes: graph.nodes.map((n) =>
-          n.id === nodeId
-            ? { ...n, data: { ...n.data, style: { ...n.data.style, ...patch } } }
-            : n,
-        ),
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId) return n;
+          // 形状不可编辑：丢弃 patch.shape，未知 key 原样保留
+          const { shape: _ignored, ...rest } = patch;
+          void _ignored;
+          const withStyle = {
+            ...n,
+            data: { ...n.data, style: { ...n.data.style, ...rest } },
+          };
+          return clampNodeShapeParams(withStyle);
+        }),
       })),
+
+    updateNodeGeometry: (nodeId, patch) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId) return n;
+          if (n.data.locked) return n;
+          const prevH = n.height;
+          let next = clampNodeShapeParams({
+            ...n,
+            ...(patch.width !== undefined ? { width: patch.width } : {}),
+            ...(patch.height !== undefined ? { height: patch.height } : {}),
+            ...(patch.position !== undefined ? { position: patch.position } : {}),
+          });
+          if (
+            String(next.data.style?.shape) === 'table' &&
+            next.data.table &&
+            patch.height !== undefined &&
+            prevH != null
+          ) {
+            const start = tableStartSize(next.data.style);
+            next = {
+              ...next,
+              data: {
+                ...next.data,
+                table: scaleTableRowHeights(
+                  next.data.table,
+                  Math.max(1, prevH - start),
+                  Math.max(1, (next.height ?? prevH) - start),
+                ),
+              },
+            };
+          }
+          return next;
+        }),
+      })),
+
+    updateTableCell: (nodeId, row, col, text) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          return patchNodeTable(n, (table) => {
+            const cells = [...table.cells];
+            const idx = cellIndex(table, row, col);
+            if (idx < 0 || idx >= cells.length) return table;
+            cells[idx] = { ...cells[idx], text };
+            return { ...table, cells };
+          });
+        }),
+      })),
+
+    setTableColWidths: (nodeId, colWidths) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          return patchNodeTable(n, (table) => ({ ...table, colWidths }));
+        }),
+      })),
+
+    setTableRowHeights: (nodeId, rowHeights, nodeHeight) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          return patchNodeTable(n, (table) => ({ ...table, rowHeights }), nodeHeight);
+        }),
+      })),
+
+    insertTableRow: (nodeId, at) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          const start = tableStartSize(n.data.style);
+          const h0 = n.height ?? 160;
+          const contentH = Math.max(1, h0 - start);
+          const addH = Math.max(24, contentH / Math.max(1, n.data.table?.rows ?? 1));
+          return patchNodeTable(
+            n,
+            (table) => {
+              const row = Math.max(0, Math.min(table.rows, at));
+              const newCells = Array.from({ length: table.cols }, () => emptyCell());
+              const cells = [
+                ...table.cells.slice(0, row * table.cols),
+                ...newCells,
+                ...table.cells.slice(row * table.cols),
+              ];
+              const heights = (
+                table.rowHeights ?? Array.from({ length: table.rows }, () => contentH / table.rows)
+              ).slice();
+              heights.splice(row, 0, addH);
+              return {
+                ...table,
+                rows: table.rows + 1,
+                cells,
+                rowHeights: heights,
+              };
+            },
+            h0 + addH,
+          );
+        }),
+      })),
+
+    insertTableCol: (nodeId, at) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          return patchNodeTable(n, (table) => {
+            const col = Math.max(0, Math.min(table.cols, at));
+            const cells: typeof table.cells = [];
+            for (let r = 0; r < table.rows; r++) {
+              for (let c = 0; c < table.cols; c++) {
+                if (c === col) cells.push(emptyCell());
+                cells.push(table.cells[r * table.cols + c]!);
+              }
+              if (col === table.cols) cells.push(emptyCell());
+            }
+            const widths = (table.colWidths ?? Array.from({ length: table.cols }, () => 1 / table.cols)).slice();
+            const share = 1 / (table.cols + 1);
+            const scaled = widths.map((w) => w * (table.cols / (table.cols + 1)));
+            scaled.splice(col, 0, share);
+            return {
+              ...table,
+              cols: table.cols + 1,
+              cells,
+              colWidths: scaled,
+            };
+          });
+        }),
+      })),
+
+    removeTableRow: (nodeId, at) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          const start = tableStartSize(n.data.style);
+          const h0 = n.height ?? 160;
+          const contentH = Math.max(1, h0 - start);
+          const rowAt = Math.max(0, Math.min((n.data.table?.rows ?? 1) - 1, at));
+          const removeH = n.data.table?.rowHeights?.[rowAt] ?? contentH / Math.max(1, n.data.table?.rows ?? 1);
+          return patchNodeTable(
+            n,
+            (table) => {
+              if (table.rows <= 1) return table;
+              const row = Math.max(0, Math.min(table.rows - 1, at));
+              const cells = [
+                ...table.cells.slice(0, row * table.cols),
+                ...table.cells.slice((row + 1) * table.cols),
+              ];
+              const heights = (table.rowHeights ?? []).slice();
+              heights.splice(row, 1);
+              return {
+                ...table,
+                rows: table.rows - 1,
+                cells,
+                rowHeights: heights,
+              };
+            },
+            Math.max(48 + start, h0 - removeH),
+          );
+        }),
+      })),
+
+    removeTableCol: (nodeId, at) =>
+      mutateActiveGraph((graph) => ({
+        nodes: graph.nodes.map((n) => {
+          if (n.id !== nodeId || n.data.locked) return n;
+          return patchNodeTable(n, (table) => {
+            if (table.cols <= 1) return table;
+            const col = Math.max(0, Math.min(table.cols - 1, at));
+            const cells: typeof table.cells = [];
+            for (let r = 0; r < table.rows; r++) {
+              for (let c = 0; c < table.cols; c++) {
+                if (c === col) continue;
+                cells.push(table.cells[r * table.cols + c]!);
+              }
+            }
+            const widths = (table.colWidths ?? []).slice();
+            widths.splice(col, 1);
+            const sum = widths.reduce((a, b) => a + b, 0) || 1;
+            return {
+              ...table,
+              cols: table.cols - 1,
+              cells,
+              colWidths: widths.map((w) => w / sum),
+            };
+          });
+        }),
+      })),
+
+    reorderNode: (nodeId, action) =>
+      mutateActiveGraph((graph) => {
+        const target = graph.nodes.find((n) => n.id === nodeId);
+        if (!target || target.data.locked) return {};
+
+        // 按当前 z（缺省用数组序）得到从底到顶的栈，移动后再写回连续 zIndex
+        const ranked = graph.nodes
+          .map((n, index) => ({
+            id: n.id,
+            z: n.zIndex ?? 0,
+            index,
+          }))
+          .sort((a, b) => a.z - b.z || a.index - b.index);
+
+        const pos = ranked.findIndex((r) => r.id === nodeId);
+        if (pos < 0) return {};
+
+        const next = [...ranked];
+        if (action === 'front') {
+          if (pos >= next.length - 1) return {};
+          const [item] = next.splice(pos, 1);
+          next.push(item);
+        } else if (action === 'back') {
+          if (pos <= 0) return {};
+          const [item] = next.splice(pos, 1);
+          next.unshift(item);
+        } else if (action === 'up') {
+          if (pos >= next.length - 1) return {};
+          [next[pos], next[pos + 1]] = [next[pos + 1], next[pos]];
+        } else if (action === 'down') {
+          if (pos <= 0) return {};
+          [next[pos], next[pos - 1]] = [next[pos - 1], next[pos]];
+        }
+
+        const zById = new Map(next.map((r, i) => [r.id, i]));
+        return {
+          nodes: graph.nodes.map((n) => ({
+            ...n,
+            zIndex: zById.get(n.id) ?? 0,
+          })),
+        };
+      }),
 
     setNodeRef: (nodeId, ref) =>
       mutateActiveGraph((graph) => ({
@@ -775,6 +1122,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     deleteNode: (nodeId) => {
+      const { graphs, activeGraphId } = get();
+      const node = activeGraphId
+        ? graphs[activeGraphId]?.nodes.find((n) => n.id === nodeId)
+        : undefined;
+      if (node?.data.locked) {
+        showNotice('节点已锁定，无法删除');
+        return;
+      }
       mutateActiveGraph((graph) => ({
         nodes: graph.nodes.filter((n) => n.id !== nodeId),
         edges: graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),

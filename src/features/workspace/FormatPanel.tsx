@@ -1,172 +1,326 @@
-import { listShapes } from '../../flow/shapes';
+import type { ReactNode } from 'react';
+import Select from '../../components/Select';
+import { getShape } from '../../flow/shapes';
+import { clampArcSize, maxArcSize, supportsArcSizeHandle } from '../../flow/arcSize';
+import { GRADIENT_DIRECTIONS, type GradientDirection } from '../../flow/styleResolve';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
+import ColorSwatch from './ColorSwatch';
 
-const FILL_PRESETS = [
-  { label: '默认', value: 'surface-2' },
-  { label: '加深', value: 'surface-3' },
-  { label: '强调', value: 'accent' },
-  { label: '无', value: 'none' },
+type StrokeStyleKind = 'solid' | 'dashed' | 'longDashed';
+
+const STROKE_STYLES: { value: StrokeStyleKind; label: string; dash: string }[] = [
+  { value: 'solid', label: '实线', dash: '' },
+  { value: 'dashed', label: '虚线', dash: '8 4' },
+  { value: 'longDashed', label: '长虚线', dash: '18 8' },
 ];
 
-const STROKE_PRESETS = [
-  { label: '默认', value: 'line-strong' },
-  { label: '弱', value: 'line' },
-  { label: '强调', value: 'accent' },
-  { label: '无', value: 'none' },
-];
+const inputCls =
+  'w-full rounded-md border border-line-strong bg-surface-1 px-2 py-1.5 text-sm text-fg outline-none focus:border-accent disabled:opacity-40';
 
-/** 格式面板：改当前选中 cell 的 style，不改形状定义 */
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-2">
+      <p className="font-mono text-[11px] uppercase tracking-wider text-fg-faint">{title}</p>
+      {children}
+    </section>
+  );
+}
+
+function resolveStrokeStyle(style: {
+  strokeStyle?: string | number | boolean;
+  dashed?: string | number | boolean;
+}): StrokeStyleKind {
+  if (style.strokeStyle === 'dashed' || style.strokeStyle === 'longDashed') {
+    return style.strokeStyle;
+  }
+  return style.dashed ? 'dashed' : 'solid';
+}
+
+/** 样式面板：改当前选中 cell 的 style / 几何；形状创建后不可切换 */
 export default function FormatPanel() {
   const graphs = useWorkspaceStore((s) => s.graphs);
   const activeGraphId = useWorkspaceStore((s) => s.activeGraphId);
   const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
   const updateNodeStyle = useWorkspaceStore((s) => s.updateNodeStyle);
-  const updateNodeData = useWorkspaceStore((s) => s.updateNodeData);
 
   const graph = activeGraphId ? graphs[activeGraphId] : null;
   const node = graph?.nodes.find((n) => n.id === selectedNodeId);
   if (!node) return null;
 
   const style = node.data.style;
-  const shapes = listShapes();
-  const inputCls =
-    'w-full rounded-md border border-line-strong bg-surface-1 px-2 py-1.5 text-sm text-fg outline-none focus:border-accent';
+  const shapeName = String(style.shape ?? 'roundRect');
+  const shape = getShape(shapeName);
+  const w = node.width ?? shape.defaultSize.w;
+  const h = node.height ?? shape.defaultSize.h;
+  const maxR = maxArcSize(w, h);
+  const arcSize = clampArcSize(w, h, Number(style.arcSize ?? shape.defaultStyle?.arcSize ?? 10));
+  const showArc = supportsArcSizeHandle(shapeName);
+
+  const fillOn = style.fillColor !== 'none';
+  const gradientOn = Boolean(style.gradient) && fillOn;
+  const fillValue = fillOn ? (style.fillColor ?? 'surface-2') : 'surface-2';
+  const gradientValue = style.gradientColor ?? 'surface-1';
+  const gradientDir = (style.gradientDirection as GradientDirection | undefined) ?? 'radial';
+  const strokeOn = style.strokeColor !== 'none';
+  const strokeValue = strokeOn ? (style.strokeColor ?? 'line-strong') : 'line-strong';
+  const strokeStyleKind = resolveStrokeStyle(style);
 
   return (
-    <div className="space-y-4 p-4">
-      <div>
-        <label className="mb-1 block text-sm text-fg-mute">形状</label>
-        <select
-          className={inputCls}
-          value={String(style.shape ?? 'roundRect')}
-          onChange={(e) => updateNodeStyle(node.id, { shape: e.target.value })}
-        >
-          {shapes.map((s) => (
-            <option key={s.name} value={s.name}>
-              {s.title}
-            </option>
-          ))}
-        </select>
-      </div>
+    <div className="space-y-5 p-4">
+      <Section title="外观">
+        {showArc && (
+          <label className="block">
+            <span className="mb-1 flex items-center justify-between text-xs text-fg-mute">
+              <span>圆角</span>
+              <span className="font-mono text-fg-faint">
+                {Math.round(arcSize)} / {Math.floor(maxR)}
+              </span>
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, Math.floor(maxR))}
+              step={1}
+              className="w-full accent-[var(--color-accent)]"
+              value={Math.round(arcSize)}
+              onChange={(e) =>
+                updateNodeStyle(node.id, {
+                  arcSize: clampArcSize(w, h, Number(e.target.value)),
+                })
+              }
+            />
+            <p className="mt-1 text-[11px] text-fg-faint">也可拖选中节点橙色菱形锚点调节</p>
+          </label>
+        )}
 
-      <div>
-        <p className="mb-1.5 text-sm text-fg-mute">填充</p>
-        <div className="flex flex-wrap gap-1.5">
-          {FILL_PRESETS.map((p) => (
-            <button
-              key={p.value}
-              type="button"
-              onClick={() => updateNodeStyle(node.id, { fillColor: p.value })}
-              className={`rounded-md border px-2 py-1 text-xs ${
-                style.fillColor === p.value
-                  ? 'border-accent bg-accent/15 text-accent'
-                  : 'border-line-strong text-fg-mute hover:bg-surface-3'
+        <div className="space-y-2">
+          <p className="text-xs text-fg-mute">填充</p>
+
+          <div className="flex items-center gap-2">
+            <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-fg">
+              <input
+                type="checkbox"
+                checked={fillOn}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    updateNodeStyle(node.id, {
+                      fillColor:
+                        style.fillColor && style.fillColor !== 'none'
+                          ? style.fillColor
+                          : 'surface-2',
+                    });
+                  } else {
+                    updateNodeStyle(node.id, { fillColor: 'none', gradient: false });
+                  }
+                }}
+              />
+              填充
+            </label>
+            <ColorSwatch
+              value={fillValue}
+              fallback="var(--color-surface-2)"
+              disabled={!fillOn}
+              onChange={(hex) => updateNodeStyle(node.id, { fillColor: hex })}
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label
+              className={`flex shrink-0 items-center gap-2 text-sm ${
+                fillOn ? 'text-fg' : 'text-fg-faint'
               }`}
             >
-              {p.label}
-            </button>
-          ))}
+              <input
+                type="checkbox"
+                disabled={!fillOn}
+                checked={gradientOn}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    updateNodeStyle(node.id, {
+                      gradient: true,
+                      gradientColor: style.gradientColor ?? 'surface-1',
+                      gradientDirection: style.gradientDirection ?? 'radial',
+                    });
+                  } else {
+                    updateNodeStyle(node.id, { gradient: false });
+                  }
+                }}
+              />
+              渐变
+            </label>
+            <Select
+              className="min-w-0 flex-1"
+              triggerClassName="py-1 text-xs"
+              disabled={!gradientOn}
+              aria-label="渐变方向"
+              value={gradientDir}
+              onChange={(v) =>
+                updateNodeStyle(node.id, { gradientDirection: v as GradientDirection })
+              }
+              options={GRADIENT_DIRECTIONS.map((d) => ({
+                value: d.value,
+                label: d.label,
+              }))}
+            />
+            <ColorSwatch
+              value={gradientValue}
+              fallback="var(--color-surface-1)"
+              disabled={!gradientOn}
+              onChange={(hex) => updateNodeStyle(node.id, { gradientColor: hex })}
+            />
+          </div>
         </div>
-      </div>
 
-      <div>
-        <p className="mb-1.5 text-sm text-fg-mute">描边</p>
-        <div className="flex flex-wrap gap-1.5">
-          {STROKE_PRESETS.map((p) => (
-            <button
-              key={p.value}
-              type="button"
-              onClick={() => updateNodeStyle(node.id, { strokeColor: p.value })}
-              className={`rounded-md border px-2 py-1 text-xs ${
-                style.strokeColor === p.value
-                  ? 'border-accent bg-accent/15 text-accent'
-                  : 'border-line-strong text-fg-mute hover:bg-surface-3'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
+        <div className="space-y-2">
+          <p className="text-xs text-fg-mute">线条</p>
+
+          <div className="flex items-center gap-2">
+            <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-fg">
+              <input
+                type="checkbox"
+                checked={strokeOn}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    updateNodeStyle(node.id, {
+                      strokeColor:
+                        style.strokeColor && style.strokeColor !== 'none'
+                          ? style.strokeColor
+                          : 'line-strong',
+                    });
+                  } else {
+                    updateNodeStyle(node.id, { strokeColor: 'none' });
+                  }
+                }}
+              />
+              线条
+            </label>
+            <ColorSwatch
+              value={strokeValue}
+              fallback="var(--color-line-strong)"
+              disabled={!strokeOn}
+              onChange={(hex) => updateNodeStyle(node.id, { strokeColor: hex })}
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Select
+              className="min-w-0 flex-1"
+              disabled={!strokeOn}
+              aria-label="线型"
+              value={strokeStyleKind}
+              onChange={(next) => {
+                const preset = STROKE_STYLES.find((s) => s.value === next);
+                updateNodeStyle(node.id, {
+                  strokeStyle: next,
+                  dashed: next !== 'solid',
+                  dashPattern: preset?.dash || '8 4',
+                });
+              }}
+              display={
+                <svg
+                  viewBox="0 0 120 12"
+                  className="h-3 w-full text-fg-mute"
+                  preserveAspectRatio="none"
+                  aria-hidden
+                >
+                  <line
+                    x1="0"
+                    y1="6"
+                    x2="120"
+                    y2="6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeDasharray={
+                      strokeStyleKind === 'solid'
+                        ? undefined
+                        : strokeStyleKind === 'longDashed'
+                          ? '18 8'
+                          : '8 4'
+                    }
+                  />
+                </svg>
+              }
+              options={STROKE_STYLES.map((s) => ({
+                value: s.value,
+                label: s.label,
+                render: (
+                  <span className="flex w-full items-center gap-2">
+                    <svg viewBox="0 0 64 12" className="h-3 w-12 shrink-0 text-fg-mute" aria-hidden>
+                      <line
+                        x1="0"
+                        y1="6"
+                        x2="64"
+                        y2="6"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeDasharray={s.dash || undefined}
+                      />
+                    </svg>
+                    <span>{s.label}</span>
+                  </span>
+                ),
+              }))}
+            />
+            <div className="relative w-20 shrink-0">
+              <input
+                type="number"
+                min={0}
+                max={12}
+                step={0.5}
+                disabled={!strokeOn}
+                className={`${inputCls} pr-7`}
+                value={Number(style.strokeWidth ?? 1.5)}
+                onChange={(e) =>
+                  updateNodeStyle(node.id, {
+                    strokeWidth: Math.max(0, Number(e.target.value)),
+                  })
+                }
+                aria-label="线宽"
+              />
+              <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-fg-faint">
+                pt
+              </span>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <div>
-        <label className="mb-1 block text-sm text-fg-mute">描边宽度</label>
-        <input
-          type="number"
-          min={0}
-          max={8}
-          step={0.5}
-          className={inputCls}
-          value={Number(style.strokeWidth ?? 1.5)}
-          onChange={(e) => updateNodeStyle(node.id, { strokeWidth: Number(e.target.value) })}
-        />
-      </div>
-
-      <div>
-        <label className="mb-1 block text-sm text-fg-mute">字号</label>
-        <input
-          type="number"
-          min={10}
-          max={32}
-          className={inputCls}
-          value={Number(style.fontSize ?? 13)}
-          onChange={(e) => updateNodeStyle(node.id, { fontSize: Number(e.target.value) })}
-        />
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            ['bold', '粗体'],
-            ['italic', '斜体'],
-            ['underline', '下划线'],
-            ['dashed', '虚线'],
-            ['shadow', '阴影'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => updateNodeStyle(node.id, { [key]: !style[key] })}
-            className={`rounded-md border px-2 py-1 text-xs ${
-              style[key]
-                ? 'border-accent bg-accent/15 text-accent'
-                : 'border-line-strong text-fg-mute hover:bg-surface-3'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div>
-        <label className="mb-1 block text-sm text-fg-mute">对齐</label>
-        <div className="flex gap-1">
-          {(['left', 'center', 'right'] as const).map((a) => (
-            <button
-              key={a}
-              type="button"
-              onClick={() => updateNodeStyle(node.id, { align: a })}
-              className={`flex-1 rounded-md border px-2 py-1 text-xs ${
-                (style.align ?? 'center') === a
-                  ? 'border-accent bg-accent/15 text-accent'
-                  : 'border-line-strong text-fg-mute hover:bg-surface-3'
-              }`}
-            >
-              {a === 'left' ? '左' : a === 'center' ? '中' : '右'}
-            </button>
-          ))}
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="mb-1 block text-xs text-fg-mute">不透明度</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              className={inputCls}
+              value={Number(style.opacity ?? 100)}
+              onChange={(e) =>
+                updateNodeStyle(node.id, {
+                  opacity: Math.max(0, Math.min(100, Number(e.target.value))),
+                })
+              }
+            />
+          </label>
+          <label className="flex items-end gap-2 pb-1.5 text-sm text-fg-mute">
+            <input
+              type="checkbox"
+              checked={Boolean(style.shadow)}
+              onChange={(e) => updateNodeStyle(node.id, { shadow: e.target.checked })}
+            />
+            阴影
+          </label>
         </div>
-      </div>
+      </Section>
 
-      <label className="flex items-center gap-2 text-sm text-fg-mute">
-        <input
-          type="checkbox"
-          checked={Boolean(node.data.locked)}
-          onChange={(e) => updateNodeData(node.id, { locked: e.target.checked || undefined })}
-        />
-        锁定节点
-      </label>
+      <Section title="能力">
+        <label className="flex items-center gap-2 text-sm text-fg-mute">
+          <input
+            type="checkbox"
+            checked={style.connectable !== false}
+            onChange={(e) => updateNodeStyle(node.id, { connectable: e.target.checked })}
+          />
+          可连接
+        </label>
+      </Section>
     </div>
   );
 }

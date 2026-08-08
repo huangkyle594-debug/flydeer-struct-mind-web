@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   ReactFlow,
   Background,
@@ -7,18 +7,28 @@ import {
   MiniMap,
   useReactFlow,
   type NodeMouseHandler,
-  type XYPosition,
 } from '@xyflow/react';
 import type { MindNode, NodeTemplate } from '../../types';
 import { nodeTypes } from '../../flow/nodeTypes';
 import { useWorkspaceStore } from '../../stores/workspaceStore';
 import { NODE_DRAG_MIME, type DragPayload } from './NodePalette';
 
-interface CanvasAreaProps {
-  onRequestGraphNode: (position: XYPosition) => void;
+/** 交互标志由 mode + 能力字段派生，不写入持久化 */
+function withInteractionFlags(nodes: MindNode[], editable: boolean): MindNode[] {
+  return nodes.map((n) => {
+    const locked = Boolean(n.data.locked);
+    const movable = n.data.style?.movable !== false;
+    const connectable = n.data.style?.connectable !== false;
+    return {
+      ...n,
+      draggable: editable && !locked && movable,
+      deletable: editable && !locked,
+      connectable: editable && !locked && connectable,
+    };
+  });
 }
 
-export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
+export default function CanvasArea() {
   const graphs = useWorkspaceStore((s) => s.graphs);
   const activeGraphId = useWorkspaceStore((s) => s.activeGraphId);
   const mode = useWorkspaceStore((s) => s.mode);
@@ -34,6 +44,10 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
 
   const graph = activeGraphId ? graphs[activeGraphId] : null;
   const editable = mode === 'edit';
+  const nodes = useMemo(
+    () => (graph ? withInteractionFlags(graph.nodes, editable) : []),
+    [graph, editable],
+  );
 
   const onNodeClick = useCallback<NodeMouseHandler<MindNode>>(
     (_, node) => selectNode(node.id),
@@ -60,20 +74,15 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
       } catch {
         return;
       }
-      if (payload.subgraph) {
-        onRequestGraphNode(position);
-        return;
-      }
       const template: NodeTemplate = {
         shape: payload.shape,
         defaultStyle: payload.defaultStyle,
         defaultSize: payload.defaultSize,
         label: payload.label,
-        subgraphId: payload.subgraphId,
       };
       addNode(template, position);
     },
-    [screenToFlowPosition, addNode, onRequestGraphNode],
+    [screenToFlowPosition, addNode],
   );
 
   if (!graph) {
@@ -97,7 +106,7 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
       <ReactFlow<MindNode>
         key={graph.id}
         colorMode="dark"
-        nodes={graph.nodes}
+        nodes={nodes}
         edges={graph.edges}
         nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
@@ -118,6 +127,8 @@ export default function CanvasArea({ onRequestGraphNode }: CanvasAreaProps) {
         nodesDraggable={editable}
         nodesConnectable={editable}
         elementsSelectable
+        elevateNodesOnSelect={false}
+        zIndexMode="manual"
         deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
         minZoom={0.1}
         maxZoom={2.5}
