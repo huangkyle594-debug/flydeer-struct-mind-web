@@ -1,6 +1,7 @@
 import {
   Fragment,
   memo,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -10,17 +11,21 @@ import {
 import {
   Handle,
   NodeResizer,
+  Position,
   useConnection,
   useReactFlow,
+  useStore,
   type NodeProps,
 } from '@xyflow/react';
-import type { MindCell, NodeRef, StyleDict } from '../types';
+import type { MindNode, NodeRef, StyleDict } from '../types';
 import { getShape, resolveShapePorts, type ShapeParamDef } from './shapes';
 import { readStyle, type GradientDirection } from './styleResolve';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { hrefHostname, isSafeHref } from '../utils/url';
 import { containerStartSize } from './containerUtils';
+import { arrowHandleId, FLOAT_HANDLE_ID, markArrowQuickAdd, type ArrowSide } from './edgeEndpoints';
 import { defaultTableMeta, normalizeTableMeta } from './tableUtils';
+import { measureLabelHeight } from '../utils/measureText';
 
 function linearGradientAttrs(dir: GradientDirection): {
   x1: string;
@@ -139,6 +144,8 @@ function ShapeParamHandle({
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
+    // 整段拖拽归并为一条撤销记录
+    useWorkspaceStore.getState().beginHistoryBatch();
     setTip(param.formatValue?.(style, width, height) ?? '');
     applyFromClient(e.clientX, e.clientY);
   }
@@ -153,6 +160,7 @@ function ShapeParamHandle({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    if (dragging) useWorkspaceStore.getState().endHistoryBatch();
     setDragging(false);
   }
 
@@ -181,7 +189,40 @@ function ShapeParamHandle({
   );
 }
 
-export default memo(function CellNode({
+export default memo(function CellNode(props: NodeProps<MindNode>) {
+  if (String(props.data.style?.shape) === 'edgeAnchor') {
+    const w = props.width ?? 12;
+    const h = props.height ?? 12;
+    // RF 要求边挂在节点上：锚点仅占位，不参与选中/绘制；几何在 MindEdge.sourceFree/targetFree
+    return (
+      <div
+        className="pointer-events-none relative opacity-0"
+        style={{ width: w, height: h }}
+        aria-hidden
+      >
+        <Handle
+          id={FLOAT_HANDLE_ID}
+          type="target"
+          position={Position.Top}
+          isConnectable={false}
+          className="!opacity-0"
+          style={{ left: w / 2, top: h / 2, pointerEvents: 'none' }}
+        />
+        <Handle
+          id={FLOAT_HANDLE_ID}
+          type="source"
+          position={Position.Bottom}
+          isConnectable={false}
+          className="!opacity-0"
+          style={{ left: w / 2, top: h / 2, pointerEvents: 'none' }}
+        />
+      </div>
+    );
+  }
+  return <CellNodeBody {...props} />;
+});
+
+const CellNodeBody = memo(function CellNodeBody({
   id,
   data,
   selected,
@@ -189,22 +230,61 @@ export default memo(function CellNode({
   height,
   isConnectable,
   dragging,
-}: NodeProps<MindCell>) {
+}: NodeProps<MindNode>) {
   const mode = useWorkspaceStore((s) => s.mode);
   const followRef = useWorkspaceStore((s) => s.followRef);
   const updateNodeData = useWorkspaceStore((s) => s.updateNodeData);
   const graphs = useWorkspaceStore((s) => s.graphs);
   const isDragGhost = useWorkspaceStore((s) => s.dragGhostIds.has(id));
+  const labelEditRequested = useWorkspaceStore((s) => s.labelEditNodeId === id);
   const connectionInProgress = useConnection((c) => c.inProgress);
   const [hovered, setHovered] = useState(false);
+  const [arrowsOn, setArrowsOn] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.label);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const arrowPtr = useRef<{ side: ArrowSide; x: number; y: number } | null>(null);
+  const hoverLeaveTimer = useRef<number | null>(null);
+
+  /** 方向箭头在节点外，移过去会穿过空隙；延迟取消 hover，避免箭头瞬间消失 */
+  const armHover = () => {
+    if (hoverLeaveTimer.current != null) {
+      window.clearTimeout(hoverLeaveTimer.current);
+      hoverLeaveTimer.current = null;
+    }
+    setHovered(true);
+  };
+  const releaseHover = () => {
+    if (hoverLeaveTimer.current != null) window.clearTimeout(hoverLeaveTimer.current);
+    hoverLeaveTimer.current = window.setTimeout(() => {
+      hoverLeaveTimer.current = null;
+      setHovered(false);
+    }, 280);
+  };
 
   const shapeName = String(data.style?.shape ?? 'roundRect');
   const shape = getShape(shapeName);
   const w = width ?? shape.defaultSize.w;
   const h = height ?? shape.defaultSize.h;
+
+  // 连线拖拽时 pointer 被捕获，mouseenter 不可靠；用指针是否落在节点内模拟 hover
+  const hoveredWhileConnecting = useStore(
+    useCallback(
+      (state) => {
+        const c = state.connection;
+        if (!c.inProgress) return false;
+        const ptr = c.pointer;
+        if (!ptr) return false;
+        const node = state.nodeLookup.get(id);
+        if (!node) return false;
+        const { x, y } = node.internals.positionAbsolute;
+        const nw = node.measured?.width ?? node.width ?? w;
+        const nh = node.measured?.height ?? node.height ?? h;
+        return ptr.x >= x && ptr.x <= x + nw && ptr.y >= y && ptr.y <= y + nh;
+      },
+      [id, w, h],
+    ),
+  );
   const style = { ...shape.defaultStyle, ...data.style };
   const visual = readStyle(style, { w, h });
   const isTable = shapeName === 'table';
@@ -222,15 +302,26 @@ export default memo(function CellNode({
   const editable = mode === 'edit';
   const locked = Boolean(data.locked);
   const asContainer = style.container === true;
-  // 连接点：未选中时悬停，或连线进行中；尺寸/圆角拖拽点：仅选中
+  // 固定钉点：仅 hover 显示；浮动连接不依赖钉点
   const showPorts =
-    editable &&
-    visual.connectable &&
-    !locked &&
-    (connectionInProgress || (hovered && !selected));
+    editable && visual.connectable && !locked && (hovered || hoveredWhileConnecting);
+  const canFloatConnect = isConnectable && visual.connectable && !browse && !locked && editable;
   const showResize = editable && selected && !locked && visual.resizable && !isTableCell;
   const showParamHandles = showResize && Boolean(shape.params?.length);
   const isSwimlane = shapeName === 'swimlane';
+  // hover 方向箭头：点击建同形节点并连线，拖出走正常连线流程
+  const showArrows =
+    arrowsOn &&
+    editable &&
+    !locked &&
+    !browse &&
+    visual.connectable &&
+    !editing &&
+    !isTable &&
+    !isTableCell &&
+    !asContainer &&
+    !dragging &&
+    !connectionInProgress;
   const labelArea = shape.labelArea?.(w, h);
   const subgraph = data.subgraphId ? graphs[data.subgraphId] : undefined;
   const headerH = containerStartSize(style);
@@ -239,6 +330,31 @@ export default memo(function CellNode({
   useEffect(() => {
     if (!selected) setEditing(false);
   }, [selected]);
+
+  // F2 / 快捷创建后：外部请求进入行内编辑
+  useEffect(() => {
+    if (!labelEditRequested) return;
+    if (canInlineEdit && !data.subgraphId) setEditing(true);
+    useWorkspaceStore.getState().requestLabelEdit(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [labelEditRequested]);
+
+  // hover 300ms 后显示方向箭头（连线拖拽中隐藏）
+  useEffect(() => {
+    if (!hovered || connectionInProgress) {
+      setArrowsOn(false);
+      return;
+    }
+    const t = window.setTimeout(() => setArrowsOn(true), 300);
+    return () => window.clearTimeout(t);
+  }, [hovered, connectionInProgress]);
+
+  useEffect(
+    () => () => {
+      if (hoverLeaveTimer.current != null) window.clearTimeout(hoverLeaveTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!editing) return;
@@ -301,6 +417,22 @@ export default memo(function CellNode({
             </Fragment>
           );
         })}
+        <Handle
+          id={FLOAT_HANDLE_ID}
+          type="target"
+          position={Position.Top}
+          isConnectable={false}
+          className="!opacity-0"
+          style={{ left: 0, top: 0, width: 1, height: 1, pointerEvents: 'none' }}
+        />
+        <Handle
+          id={FLOAT_HANDLE_ID}
+          type="source"
+          position={Position.Bottom}
+          isConnectable={false}
+          className="!opacity-0"
+          style={{ left: 0, top: 0, width: 1, height: 1, pointerEvents: 'none' }}
+        />
       </div>
     );
   }
@@ -308,7 +440,23 @@ export default memo(function CellNode({
   function commitEdit() {
     const next = draft;
     setEditing(false);
-    if (next !== data.label) updateNodeData(id, { label: next });
+    if (next === data.label) return;
+    const store = useWorkspaceStore.getState();
+    store.beginHistoryBatch();
+    updateNodeData(id, { label: next });
+    // autosize：文本超出当前高度时向下撑高（只增不减）
+    if (style.autosize === true && !isTable && !asContainer && !isTableCell) {
+      const innerW = Math.max(24, (labelArea?.w ?? w - padL - padR) - 8);
+      const textH = measureLabelHeight(next, {
+        width: innerW,
+        fontSize: visual.fontSize,
+        fontFamily: visual.fontFamily || undefined,
+        bold: visual.bold,
+      });
+      const needed = Math.ceil(textH + padT + padB + 16);
+      if (needed > h) store.updateNodeGeometry(id, { height: needed });
+    }
+    store.endHistoryBatch();
   }
 
   function cancelEdit() {
@@ -402,8 +550,8 @@ export default memo(function CellNode({
 
       <div
         className="relative"
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        onMouseEnter={armHover}
+        onMouseLeave={releaseHover}
         onDoubleClick={startEdit}
         style={{
           width: w,
@@ -696,15 +844,160 @@ export default memo(function CellNode({
           </span>
         )}
 
+        {/* 浮动连接：仅连线进行中接收命中，避免 hover 时抢走节点选中/拖拽 */}
+        {canFloatConnect && (
+          <>
+            <Handle
+              id={FLOAT_HANDLE_ID}
+              type="target"
+              position={Position.Top}
+              isConnectable={hoveredWhileConnecting || connectionInProgress}
+              className="!absolute !inset-0 !h-full !w-full !translate-x-0 !translate-y-0 !rounded-none !border-0 !bg-transparent !opacity-0"
+              style={{
+                left: 0,
+                top: 0,
+                zIndex: 1,
+                pointerEvents:
+                  hoveredWhileConnecting || connectionInProgress ? 'auto' : 'none',
+                clipPath:
+                  'polygon(0% 0%,100% 0%,100% 100%,0% 100%,0% 0%,12px 12px,12px calc(100% - 12px),calc(100% - 12px) calc(100% - 12px),calc(100% - 12px) 12px,12px 12px)',
+              }}
+            />
+            <Handle
+              id={FLOAT_HANDLE_ID}
+              type="source"
+              position={Position.Bottom}
+              isConnectable={false}
+              className="!absolute !inset-0 !h-full !w-full !translate-x-0 !translate-y-0 !rounded-none !border-0 !bg-transparent !opacity-0"
+              style={{
+                left: 0,
+                top: 0,
+                zIndex: 1,
+                pointerEvents: 'none',
+              }}
+            />
+          </>
+        )}
+
+        {/* hover 方向箭头：点击快速创建；拖出连线。放在节点外，不挡本体选中 */}
+        {showArrows &&
+          (['n', 'e', 's', 'w'] as ArrowSide[]).map((side) => {
+            const pos =
+              side === 'n'
+                ? { left: w / 2, top: -28 }
+                : side === 's'
+                  ? { left: w / 2, top: h + 28 }
+                  : side === 'e'
+                    ? { left: w + 28, top: h / 2 }
+                    : { left: -28, top: h / 2 };
+            const rfPos =
+              side === 'n'
+                ? Position.Top
+                : side === 's'
+                  ? Position.Bottom
+                  : side === 'e'
+                    ? Position.Right
+                    : Position.Left;
+            const rotate =
+              side === 'n' ? -90 : side === 's' ? 90 : side === 'w' ? 180 : 0;
+            // 节点边缘到箭头之间的透明桥，避免穿过空隙时 mouseleave 把箭头卸掉
+            const bridgeStyle: CSSProperties =
+              side === 'n'
+                ? {
+                    left: w / 2,
+                    top: -36,
+                    width: 40,
+                    height: 36,
+                    transform: 'translateX(-50%)',
+                  }
+                : side === 's'
+                  ? {
+                      left: w / 2,
+                      top: h,
+                      width: 40,
+                      height: 36,
+                      transform: 'translateX(-50%)',
+                    }
+                  : side === 'e'
+                    ? {
+                        left: w,
+                        top: h / 2,
+                        width: 36,
+                        height: 40,
+                        transform: 'translateY(-50%)',
+                      }
+                    : {
+                        left: -36,
+                        top: h / 2,
+                        width: 36,
+                        height: 40,
+                        transform: 'translateY(-50%)',
+                      };
+            return (
+              <Fragment key={`arrow-${side}`}>
+                <div
+                  aria-hidden
+                  className="nodrag nopan pointer-events-auto absolute z-20"
+                  style={bridgeStyle}
+                  onMouseEnter={armHover}
+                />
+                <Handle
+                  id={arrowHandleId(side)}
+                  type="source"
+                  position={rfPos}
+                  isConnectable
+                  className="!m-0 !flex !h-3.5 !w-3.5 !min-h-0 !min-w-0 !translate-x-0 !translate-y-0 !cursor-crosshair !items-center !justify-center !rounded-full !border !border-accent/60 !bg-surface-2 shadow-sm hover:!border-accent hover:!bg-accent/20"
+                  style={{
+                    left: pos.left,
+                    top: pos.top,
+                    transform: 'translate(-50%, -50%)',
+                    zIndex: 25,
+                  }}
+                  title="点击快速创建节点，拖出连线"
+                  onMouseEnter={armHover}
+                  onPointerDown={(e) => {
+                    arrowPtr.current = { side, x: e.clientX, y: e.clientY };
+                  }}
+                  onPointerUp={(e) => {
+                    const start = arrowPtr.current;
+                    arrowPtr.current = null;
+                    if (!start || start.side !== side) return;
+                    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 6) return;
+                    e.stopPropagation();
+                    markArrowQuickAdd();
+                    useWorkspaceStore.getState().quickAddLinkedNode(id, side);
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 12 12"
+                    className="pointer-events-none size-2.5 text-accent"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    style={{ transform: `rotate(${rotate}deg)` }}
+                    aria-hidden
+                  >
+                    <path d="M2 6h7M6.5 3 9.5 6l-3 3" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </Handle>
+              </Fragment>
+            );
+          })}
+
+        {/* 固定钉点：hover 可见，拖到此处才写入 port id */}
         {ports.map((p) => {
           const left = p.x * w + (p.dx ?? 0);
           const top = p.y * h + (p.dy ?? 0);
+          const pinConnectable = canFloatConnect && showPorts;
           const handleStyle = {
             left,
             top,
             transform: 'translate(-50%, -50%)',
             opacity: showPorts ? 1 : 0,
-            pointerEvents: (showPorts && isConnectable ? 'auto' : 'none') as 'auto' | 'none',
+            pointerEvents: (pinConnectable ? 'auto' : 'none') as 'auto' | 'none',
+            background: 'transparent',
+            zIndex: 10,
+            boxShadow: showPorts ? '0 0 0 1px rgb(15 23 28 / 0.55)' : undefined,
           };
           return (
             <Fragment key={p.id}>
@@ -712,16 +1005,16 @@ export default memo(function CellNode({
                 id={p.id}
                 type="target"
                 position={p.side}
-                isConnectable={isConnectable && visual.connectable && !browse && !locked}
-                className="!size-2.5 !rounded-full !border-accent !bg-surface-3"
+                isConnectable={pinConnectable}
+                className="!size-3 !rounded-full !border-2 !border-accent !bg-transparent"
                 style={handleStyle}
               />
               <Handle
                 id={p.id}
                 type="source"
                 position={p.side}
-                isConnectable={isConnectable && visual.connectable && !browse && !locked}
-                className="!size-2 !rounded-full !border-accent !bg-accent"
+                isConnectable={pinConnectable}
+                className="!size-2.5 !rounded-full !border-2 !border-accent !bg-transparent"
                 style={handleStyle}
               />
             </Fragment>

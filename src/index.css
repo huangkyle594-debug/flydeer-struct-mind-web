@@ -81,10 +81,23 @@ body {
 .react-flow {
   --xy-background-color: var(--color-surface-0);
   --xy-edge-stroke: #3a4c59;
-  --xy-edge-stroke-selected: var(--color-accent);
+  --xy-edge-stroke-selected: #3a4c59;
   --xy-handle-background-color: #465866;
   --xy-handle-border-color: var(--color-surface-0);
   --xy-attribution-background-color: transparent;
+}
+
+/*
+ * 边端点/航点把手在 EdgeLabelRenderer 内；默认该层在 nodes 之下，
+ * 会与形状端口抢命中。抬到节点之上（容器 pointer-events:none，仅把手可点）。
+ */
+.react-flow__edgelabel-renderer {
+  z-index: 1002;
+}
+
+/* 形状固定钉点：高于浮动 Handle / 节点内容，便于精确钉接 */
+.react-flow__node .react-flow__handle:not([data-handleid='__float']) {
+  z-index: 10;
 }
 
 /* 节点选中态：青色描边 + 光晕 */

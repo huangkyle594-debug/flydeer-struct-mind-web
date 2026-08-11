@@ -3,6 +3,7 @@ import type {
   AtlasListEntry,
   Graph,
   GraphExportFile,
+  MindCell,
   MindNode,
   NodeRef,
   User,
@@ -11,6 +12,7 @@ import type {
 import { storage } from './storage';
 import { genId } from '../utils/id';
 import { getShape } from '../flow/shapes';
+import { graphForPersist, normalizeGraph } from '../flow/cellModel';
 
 function downloadJson(filename: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -23,12 +25,21 @@ function downloadJson(filename: string, data: unknown) {
 }
 
 export function exportGraphFile(graph: Graph) {
-  const file: GraphExportFile = { format: 'struct-mind/graph', version: 1, graph };
+  const file: GraphExportFile = {
+    format: 'struct-mind/graph',
+    version: 2,
+    graph: graphForPersist(graph),
+  };
   downloadJson(`${graph.name}.graph.json`, file);
 }
 
 export function exportAtlasFile(atlas: WorkspaceAtlas, graphs: Graph[]) {
-  const file: AtlasExportFile = { format: 'struct-mind/atlas', version: 1, atlas, graphs };
+  const file: AtlasExportFile = {
+    format: 'struct-mind/atlas',
+    version: 2,
+    atlas,
+    graphs: graphs.map((g) => graphForPersist(g)),
+  };
   downloadJson(`${atlas.name}.atlas.json`, file);
 }
 
@@ -104,6 +115,51 @@ function remapNode(
   });
 }
 
+/** 重映射领域 cell 上的跨图引用（与 remapNode 对齐） */
+function remapCell(
+  cell: MindCell,
+  idMap: Map<string, string>,
+  opts: { clearMissingSubgraph: boolean; clearMissingNodeRef: boolean },
+): MindCell {
+  const subgraphId = cell.subgraphId
+    ? idMap.get(cell.subgraphId) ?? (opts.clearMissingSubgraph ? undefined : cell.subgraphId)
+    : undefined;
+
+  let ref = cell.ref;
+  if (ref?.kind === 'node') {
+    const mapped = remapNodeRef(ref, idMap);
+    ref = mapped ?? (opts.clearMissingNodeRef ? undefined : ref);
+  }
+
+  return {
+    ...cell,
+    style: { ...cell.style },
+    subgraphId,
+    ref,
+  };
+}
+
+function remapGraphPayload(
+  g: Graph,
+  idMap: Map<string, string>,
+  extras: Partial<Graph>,
+  opts: { clearMissingSubgraph: boolean; clearMissingNodeRef: boolean },
+): Graph {
+  const nodes = (g.nodes ?? []).map((n) => remapNode(n, idMap, opts));
+  const edges = g.edges ?? [];
+  const hasCells = Array.isArray(g.cells) && g.cells.length > 0;
+  const cells = hasCells
+    ? g.cells!.map((c) => remapCell(c, idMap, opts))
+    : undefined;
+  return normalizeGraph({
+    ...g,
+    ...extras,
+    nodes,
+    edges,
+    ...(cells ? { cells, cellModel: 1 as const } : {}),
+  });
+}
+
 /** 导入图集：重新生成全部 id 并重映射引用关系，避免与本地已有数据冲突 */
 export function remapAtlasImport(file: AtlasExportFile): { atlas: WorkspaceAtlas; graphs: Graph[] } {
   const now = Date.now();
@@ -111,18 +167,21 @@ export function remapAtlasImport(file: AtlasExportFile): { atlas: WorkspaceAtlas
   const idMap = new Map<string, string>();
   for (const g of file.graphs) idMap.set(g.id, genId('gph'));
 
-  const graphs: Graph[] = file.graphs.map((g) => ({
-    ...g,
-    id: idMap.get(g.id)!,
-    atlasId,
-    parentGraphId: g.parentGraphId ? (idMap.get(g.parentGraphId) ?? null) : null,
-    nodes: g.nodes.map((n) =>
-      remapNode(n, idMap, { clearMissingSubgraph: true, clearMissingNodeRef: true }),
+  const graphs: Graph[] = file.graphs.map((g) =>
+    remapGraphPayload(
+      g,
+      idMap,
+      {
+        id: idMap.get(g.id)!,
+        atlasId,
+        parentGraphId: g.parentGraphId ? (idMap.get(g.parentGraphId) ?? null) : null,
+        rev: 0,
+        loaded: true,
+        updatedAt: now,
+      },
+      { clearMissingSubgraph: true, clearMissingNodeRef: true },
     ),
-    rev: 0,
-    loaded: true,
-    updatedAt: now,
-  }));
+  );
 
   const prevRoot = file.atlas.rootGraphId;
   const atlas: WorkspaceAtlas = {
@@ -176,18 +235,18 @@ export async function importAtlasLocal(
 export function remapGraphImport(file: GraphExportFile, atlasId: string): Graph {
   const now = Date.now();
   const emptyMap = new Map<string, string>();
-  return {
-    ...file.graph,
-    id: genId('gph'),
-    atlasId,
-    parentGraphId: null,
-    // 单图导入：内部指向与子图入口清空；url 指向保留
-    nodes: file.graph.nodes.map((n) =>
-      remapNode(n, emptyMap, { clearMissingSubgraph: true, clearMissingNodeRef: true }),
-    ),
-    rev: 0,
-    loaded: true,
-    createdAt: now,
-    updatedAt: now,
-  };
+  return remapGraphPayload(
+    file.graph,
+    emptyMap,
+    {
+      id: genId('gph'),
+      atlasId,
+      parentGraphId: null,
+      rev: 0,
+      loaded: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    { clearMissingSubgraph: true, clearMissingNodeRef: true },
+  );
 }

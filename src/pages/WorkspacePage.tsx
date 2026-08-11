@@ -13,7 +13,8 @@ import CloseConfirmModal from '../features/workspace/CloseConfirmModal';
 import DeleteConfirmModal from '../features/workspace/DeleteConfirmModal';
 import NodePalette from '../features/workspace/NodePalette';
 import CanvasArea from '../features/workspace/CanvasArea';
-import NodeDetailDrawer from '../features/workspace/NodeDetailDrawer';
+import CellDetailDrawer from '../features/workspace/CellDetailDrawer';
+import { useCanvasKeymap } from '../hooks/useCanvasKeymap';
 
 export default function WorkspacePage() {
   const { atlasId } = useParams<{ atlasId: string }>();
@@ -59,21 +60,8 @@ export default function WorkspacePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [atlasId]);
 
-  // 保存快捷键：Cmd/Ctrl+S 保存当前图，加 Shift 全部保存（仅编辑模式）
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 's') return;
-      e.preventDefault();
-      const store = useWorkspaceStore.getState();
-      if (store.mode !== 'edit' || store.saving) return;
-      if (e.shiftKey) void store.saveAllDirty();
-      else if (store.activeGraphId && store.dirtyGraphIds[store.activeGraphId]) {
-        void store.saveActiveGraph();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  // 画布快捷键：保存 / 撤销重做 / 剪贴板 / 全选编组 / 微移等
+  useCanvasKeymap();
 
   // 离开守卫：存在未保存变更时，刷新/关闭页面前浏览器原生提示
   useEffect(() => {
@@ -164,7 +152,7 @@ export default function WorkspacePage() {
           )}
 
           <CanvasArea />
-          <NodeDetailDrawer />
+          <CellDetailDrawer />
         </div>
       </div>
 

@@ -58,7 +58,7 @@ function Section({ title, children }: { title: ReactNode; children: ReactNode })
 export default function StructurePanel({ editable }: { editable: boolean }) {
   const graphs = useWorkspaceStore((s) => s.graphs);
   const activeGraphId = useWorkspaceStore((s) => s.activeGraphId);
-  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
+  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeIds[0] ?? null);
   const updateNodeGeometry = useWorkspaceStore((s) => s.updateNodeGeometry);
   const updateNodeStyle = useWorkspaceStore((s) => s.updateNodeStyle);
   const reorderNode = useWorkspaceStore((s) => s.reorderNode);

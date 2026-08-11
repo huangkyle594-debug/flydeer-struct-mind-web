@@ -1,7 +1,12 @@
 import { clampArcSize } from '../arcSize';
 import { styleNum } from './paramUtils';
 import { CIRCLE_8, DIAMOND_8, RECT_DENSE, TRIANGLE_6 } from './ports';
-import { ellipsePerimeter, rectanglePerimeter, rhombusPerimeter } from './perimeter';
+import {
+  ellipsePerimeter,
+  polygonPerimeter,
+  rectanglePerimeter,
+  rhombusPerimeter,
+} from './perimeter';
 import { registerShape, type ShapeDef, type ShapeParamDef } from './registry';
 import type { StyleDict } from '../../types';
 
@@ -138,8 +143,31 @@ const builtins: ShapeDef[] = [
     defaultStyle: { ...baseStyle },
     path: (w, h) => `M ${w / 2} 0 L ${w} ${h} L 0 ${h} Z`,
     ports: TRIANGLE_6,
-    perimeter: rectanglePerimeter,
+    perimeter: polygonPerimeter((w, h) => [
+      { x: w / 2, y: 0 },
+      { x: w, y: h },
+      { x: 0, y: h },
+    ]),
     labelArea: (w, h) => ({ x: w * 0.25, y: h * 0.45, w: w * 0.5, h: h * 0.4 }),
+  },
+  {
+    // RF 边必须挂 source/target 节点：悬空端点用隐形锚点占位，不是用户形状
+    name: 'edgeAnchor',
+    group: '通用',
+    title: '连线锚点',
+    aspect: 'fixed',
+    defaultSize: { w: 12, h: 12 },
+    defaultStyle: {
+      fillColor: 'none',
+      strokeColor: 'none',
+      strokeWidth: 0,
+      connectable: true,
+      movable: false,
+      resizable: false,
+    },
+    path: () => '',
+    ports: [],
+    perimeter: rectanglePerimeter,
   },
 ];
 

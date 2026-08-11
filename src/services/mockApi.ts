@@ -1,4 +1,5 @@
 import type { Graph } from '../types';
+import { normalizeGraph } from '../flow/cellModel';
 import { storage } from './storage';
 import * as graphsApi from '../api/graphs';
 import { ApiError, ErrorCode } from '../lib/apiError';
@@ -40,10 +41,11 @@ function isGraphApiUnavailable(err: unknown): boolean {
 
 /** 保存单张图：优先图服务，失败回退本地草稿 */
 export async function saveGraphToServer(graph: Graph): Promise<Graph> {
+  const normalized = normalizeGraph(graph);
   try {
-    const meta = await graphsApi.saveGraph(graph);
+    const meta = await graphsApi.saveGraph(normalized);
     const saved: Graph = {
-      ...graph,
+      ...normalized,
       rev: meta.rev,
       updatedAt: meta.updatedAt,
       loaded: true,
@@ -52,8 +54,8 @@ export async function saveGraphToServer(graph: Graph): Promise<Graph> {
     return saved;
   } catch (err) {
     if (!isGraphApiUnavailable(err)) throw err;
-    await storage.saveGraph(graph);
-    return { ...graph, loaded: true };
+    await storage.saveGraph(normalized);
+    return { ...normalized, loaded: true };
   }
 }
 
@@ -97,6 +99,8 @@ export async function listGraphsForAtlas(atlasId: string): Promise<Graph[]> {
       atlasId: m.atlasId,
       name: m.name,
       parentGraphId: m.parentGraphId,
+      cells: [],
+      cellModel: 1 as const,
       nodes: [],
       edges: [],
       rev: m.rev,
@@ -107,7 +111,11 @@ export async function listGraphsForAtlas(atlasId: string): Promise<Graph[]> {
   } catch (err) {
     if (!isGraphApiUnavailable(err)) throw err;
     const local = await storage.listGraphsByAtlas(atlasId);
-    return local.map((g) => ({ ...g, loaded: true, rev: g.rev ?? 0 }));
+    return local.map((g) => ({
+      ...normalizeGraph(g),
+      loaded: true,
+      rev: g.rev ?? 0,
+    }));
   }
 }
 
@@ -115,10 +123,12 @@ export async function listGraphsForAtlas(atlasId: string): Promise<Graph[]> {
 export async function loadGraphContent(graphId: string): Promise<Graph | null> {
   try {
     const graph = await graphsApi.fetchGraphDetail(graphId);
-    await storage.saveGraph(graph);
-    return graph;
+    const normalized = normalizeGraph(graph);
+    await storage.saveGraph(normalized);
+    return normalized;
   } catch (err) {
     if (!isGraphApiUnavailable(err)) throw err;
-    return storage.getGraph(graphId);
+    const local = await storage.getGraph(graphId);
+    return local ? normalizeGraph(local) : null;
   }
 }

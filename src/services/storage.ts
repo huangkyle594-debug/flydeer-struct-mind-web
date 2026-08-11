@@ -1,4 +1,5 @@
 import type { Graph, GraphMeta, WorkspaceAtlas } from '../types';
+import { graphForPersist, normalizeGraph } from '../flow/cellModel';
 
 /**
  * 工作区本地侧车：图引用与图内容存 localStorage。
@@ -87,19 +88,25 @@ class LocalStorageProvider implements StorageProvider {
   async listGraphMetas(atlasId: string): Promise<GraphMeta[]> {
     const graphs = await this.listGraphsByAtlas(atlasId);
     return graphs.map((graph) => {
-      const { nodes, edges, viewport, ...meta } = graph;
+      const g = normalizeGraph(graph);
+      const { nodes, edges, viewport, cells, ...meta } = g;
       void edges;
       void viewport;
-      return { ...meta, nodeCount: nodes.length };
+      void nodes;
+      return {
+        ...meta,
+        nodeCount: (cells ?? []).filter((c) => !c.edge).length,
+      };
     });
   }
 
   async getGraph(graphId: string): Promise<Graph | null> {
-    return readJson<Graph>(graphKey(graphId));
+    const raw = readJson<Graph>(graphKey(graphId));
+    return raw ? normalizeGraph(raw) : null;
   }
 
   async saveGraph(graph: Graph): Promise<void> {
-    localStorage.setItem(graphKey(graph.id), JSON.stringify(graph));
+    localStorage.setItem(graphKey(graph.id), JSON.stringify(graphForPersist(graph)));
   }
 
   async deleteGraph(graphId: string): Promise<void> {

@@ -4,7 +4,7 @@ import type { PortConstraint, StyleDict } from '../../types';
 import { baseStyle } from './builtin';
 import { clamp, styleNum } from './paramUtils';
 import { CYLINDER_8 } from './ports';
-import { rectanglePerimeter } from './perimeter';
+import { polygonPerimeter, rectanglePerimeter } from './perimeter';
 import { registerShape, type ShapeDef, type ShapeParamDef } from './registry';
 
 function maxSkew(w: number): number {
@@ -298,7 +298,15 @@ const extended: ShapeDef[] = [
     },
     params: [parallelogramSkew],
     ports: parallelogramPorts,
-    perimeter: rectanglePerimeter,
+    perimeter: polygonPerimeter((w, h, style) => {
+      const skew = clampSkew(w, styleNum(style, 'skew', 32));
+      return [
+        { x: skew, y: 0 },
+        { x: w, y: 0 },
+        { x: w - skew, y: h },
+        { x: 0, y: h },
+      ];
+    }),
     labelArea: (w, h) => ({ x: w * 0.18, y: h * 0.15, w: w * 0.64, h: h * 0.7 }),
   },
   {
@@ -314,7 +322,17 @@ const extended: ShapeDef[] = [
     },
     params: [stepSize],
     ports: stepPorts,
-    perimeter: rectanglePerimeter,
+    perimeter: polygonPerimeter((w, h, style) => {
+      const s = clampStepSize(w, styleNum(style, 'size', 28));
+      return [
+        { x: 0, y: 0 },
+        { x: w - s, y: 0 },
+        { x: w, y: h / 2 },
+        { x: w - s, y: h },
+        { x: 0, y: h },
+        { x: s, y: h / 2 },
+      ];
+    }),
     labelArea: (w, h) => ({ x: w * 0.2, y: h * 0.2, w: w * 0.55, h: h * 0.6 }),
   },
   {
@@ -390,7 +408,18 @@ const extended: ShapeDef[] = [
     },
     params: [calloutBase1, calloutBase2, calloutTip],
     ports: calloutPorts,
-    perimeter: rectanglePerimeter,
+    perimeter: polygonPerimeter((w, h, style) => {
+      const g = readCalloutGeom(h, style);
+      return [
+        { x: 0, y: 0 },
+        { x: w, y: 0 },
+        { x: w, y: g.b2y * h },
+        { x: g.b2x * w, y: g.b2y * h },
+        { x: g.tipX * w, y: g.tipY * h },
+        { x: g.b1x * w, y: g.b1y * h },
+        { x: 0, y: g.b1y * h },
+      ];
+    }),
     labelArea: (_w, h) => {
       // 用默认主体高度估标签区；运行时 style 由 path 消费
       return { x: 10, y: 8, w: _w - 20, h: Math.max(24, h * 0.5) };

@@ -21,27 +21,30 @@ export type MindNode = BasicNode | GraphRefNode;
 
 ### 1.2 取向
 
-采纳 draw.io 的核心哲学：**一个统一的 cell 模型 + 开放的 style 字典 + 可插拔的形状注册表**。外观不再是类型，而是 `style.shape` 的取值；新增形状只需往注册表加一条，不碰数据模型、不碰存储、不碰 React Flow 注册项。
+采纳 draw.io 的核心哲学：**一个统一的 cell 模型 + 开放的 style 字典 + 可插拔的形状注册表**。外观不再是类型，而是 `style.shape`（及 `edge` 标志）的取值；新增形状只需往注册表加一条，不碰数据模型、不碰存储。
 
-但本项目有两个 draw.io 没有的强语义绕不开：**子图入口**（图作为图内的一个节点）和**指向**（指向图集内的其他节点，或一个外部网址）。这两者不做成节点类型，而是做成**能力标记（capability flag）**——对应 draw.io 用 `container=1` 表达「可容纳子元素」、用 `UserObject.link` 表达「可跳转」的思路。节点只有一种，带不带这两个字段决定它多出什么行为。
+**现行落地（与 RF 共存）：**
 
-好处是二者可以正交组合：一个子图入口节点同时可以带指向；一个菱形判断节点也可以是子图入口。强类型枚举下这些组合会导致类型爆炸。
+- **领域真源**：`Graph.cells: MindCell[]`，用 `edge: boolean` 区分 vertex / 连线（对齐 draw.io `vertex` / `edge`）。
+- **RF 适配层**：`cellsToRf` / `rfToCells`（见 `src/flow/cellModel.ts`）把 cells 派生为 React Flow 的 `nodes` / `edges`；悬空连线端点在适配层合成 `edgeAnchor`，**不入领域持久化**。
+- React Flow **不是**领域模型，只负责画布交互与渲染。
+
+本项目另有两个强语义能力用字段表达、不做独立类型：**子图入口**（`subgraphId`）与**指向**（`ref`）。
 
 ### 1.3 模型分层
 
 ```mermaid
 flowchart TB
-  Cell["MindCell 统一节点"]
-  Cell --> Struct["结构层: id / position / size / parentId / z"]
-  Cell --> Content["内容层: label / description"]
-  Cell --> Style["外观层: StyleDict 开放字典"]
-  Cell --> Cap["能力层: subgraphId / ref / ports / locked"]
-  Style --> Registry["ShapeRegistry 形状注册表"]
-  Registry --> Path["path: 外形轮廓"]
-  Registry --> Ports["ports: 固定端口"]
-  Registry --> Perim["perimeter: 连线落点算法"]
-  Cap --> Sub["子图入口: 双击进入"]
-  Cap --> Ref["指向: 跳转节点 或 打开外链"]
+  Cell["MindCell 统一领域 cell"]
+  Cell --> Kind["edge: false=vertex / true=连线"]
+  Cell --> Struct["结构: id / parent / geometry"]
+  Cell --> Content["内容: value / description"]
+  Cell --> Style["外观: StyleDict 开放字典"]
+  Cell --> Cap["能力: subgraphId / ref / ports / locked"]
+  Style --> Registry["ShapeRegistry 仅 vertex"]
+  Adapt["rfAdapter cellsToRf"]
+  Cell --> Adapt
+  Adapt --> RF["React Flow nodes + edges"]
 ```
 
 
@@ -58,41 +61,54 @@ flowchart TB
 
 ### 2.1 类型定义
 
+领域真源是与 React Flow 解耦的 `MindCell`（对齐 draw.io `mxCell`）；RF 的 `MindNode` / `MindEdge` 由 `cellsToRf` / `rfToCells`（`src/flow/cellModel.ts`）派生。
+
 ```ts
-/** 统一节点数据。所有节点共用，差异由 style 与能力字段表达 */
-export interface MindCellData extends Record<string, unknown> {
-  /** 主标签 */
-  label: string;
-  /** 描述，详情面板编辑；部分形状（note）可直接渲染 */
-  description?: string;
-
-  /** 外观：开放字典，未知 key 忽略渲染但必须原样保留 */
-  style: StyleDict;
-
-  /** 能力：子图入口。有值即为「图节点」，双击进入该图 */
-  subgraphId?: string;
-  /** 能力：指向。最多一个，单向，不产生反向关系；内部节点与外部链接互斥 */
-  ref?: NodeRef;
-  /** 能力：端口覆写。缺省时由 shape.ports 提供 */
-  ports?: PortConstraint[];
-  /** 能力：锁定，禁止移动/缩放/删除 */
-  locked?: boolean;
-}
-
 /** 开放样式字典。值域限定为标量，便于 JSON 存储与 diff */
 export type StyleDict = Record<string, string | number | boolean>;
 
-/** 指向：判别联合，两类互斥。详见第 6 章 */
-export type NodeRef =
-  | { kind: 'node'; graphId: string; nodeId: string; labelSnapshot?: string }
-  | { kind: 'url'; href: string; labelSnapshot?: string };
+/**
+ * 领域统一 cell（与 RF 解耦）。
+ * `edge: false` = vertex（形状）；`edge: true` = 连线。
+ * 差异主要由 edge 标志 + style 参数表达。
+ */
+export interface MindCell {
+  id: string;
+  edge: boolean;
+  parent?: string | null;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  source?: string | null;
+  target?: string | null;
+  value: string;
+  style: StyleDict;
+  subgraphId?: string;
+  ref?: NodeRef;
+  // …
+}
 
-/** 统一 cell 节点。React Flow type 固定为 'cell' */
-export type MindCell = Node<MindCellData, 'cell'>;
-export type MindNode = MindCell;
+/** RF 视图 data（由领域 cell 派生） */
+export interface MindCellData extends Record<string, unknown> {
+  label: string;
+  description?: string;
+  style: StyleDict;
+  subgraphId?: string;
+  ref?: NodeRef;
+  ports?: PortConstraint[];
+  locked?: boolean;
+  table?: TableData;
+}
+
+export type MindNode = Node<MindCellData, 'cell'>;
 ```
 
-节点几何沿用 React Flow 顶层字段（`position` / `width` / `height` / `parentId` / `zIndex`），不搬进 `data`——React Flow 的交互（拖拽、缩放、`extent: 'parent'`）依赖这些顶层字段。
+运行时仍保留 RF `nodes` / `edges` 双缓存（拖拽/框选走 RF），编辑后经 `mutateActiveGraph` 回写 `Graph.cells`。持久化以 `cells` + `cellModel: 1` 为准（`graphForPersist` 剥离合成 `edgeAnchor`）。
+
+详情 UI：单一 [`CellDetailDrawer`](../src/features/workspace/CellDetailDrawer.tsx)，按选中 `vertex | edge | mixed` 显隐 Tab；样式字段由 [`styleSchema`](../src/flow/styleSchema.ts) 的 `appliesTo` 驱动。
+
+节点几何在 RF 视图顶层（`position` / `width` / `height` / `parentId` / `zIndex`）；领域 cell 用 `x/y/width/height/parent`。
 
 ### 2.2 style 字典：为什么用 JSON object 而不是分号串
 
@@ -116,34 +132,30 @@ draw.io 用 `rounded=1;fillColor=#DAE8FC;strokeColor=#6C8EBF;` 这种分号串�
 
 ### 2.3 style key 白名单
 
-渲染层维护 `styleSchema`：key → 类型 → 目标（SVG 属性 / CSS 变量 / 布局参数）。不在表内的 key 存但不渲染。**禁止把 style 值直接拼进** `style` **属性或** `dangerouslySetInnerHTML`，只允许经白名单映射到具体属性，避免样式注入。
+渲染层：`readStyle`（vertex）/ `resolveEdgeStyle`（edge）白名单映射到 SVG/CSS。面板层：[`src/flow/styleSchema.ts`](../src/flow/styleSchema.ts) 声明 `key → appliesTo → group`，驱动 Format/Text 显隐与格式刷过滤。不在表内的 key 存但不渲染。**禁止把 style 值直接拼进** `style` **属性或** `dangerouslySetInnerHTML`。
+
+`opacity` 统一为 **0–100**（与 draw.io 一致）；边解析兼容旧数据 0–1。`startSize` 在 vertex 表示容器标题高、在 edge 表示箭头大小——面板按 `edge` 切换文案。
 
 
-| 分类   | key                                     | 类型                                    | 说明                                                    |
-| ---- | --------------------------------------- | ------------------------------------- | ----------------------------------------------------- |
-| 形状   | `shape`                                 | string                                | 形状注册表键名，缺省 `roundRect`                                |
-|      | `aspect`                                | `'variable' | 'fixed'`                | 覆写形状默认宽高比策略                                           |
-|      | `arcSize`                               | number                                | 圆角半径（px）                                              |
-|      | `direction`                             | `'east' | 'south' | 'west' | 'north'` | 形状朝向（三角、文档形等）                                         |
-|      | `rotation`                              | number                                | 旋转角度（度）                                               |
-| 填充描边 | `fillColor`                             | string                                | `none` / 语义 token 名 / `#RRGGBB`                       |
-|      | `strokeColor`                           | string                                | 同上                                                    |
-|      | `strokeWidth`                           | number                                |                                                       |
-|      | `dashed`                                | boolean                               |                                                       |
-|      | `dashPattern`                           | string                                | 如 `"8 4"`                                             |
-|      | `opacity`                               | number                                | 0–100                                                 |
-|      | `shadow`                                | boolean                               |                                                       |
-| 文本   | `fontSize` / `fontFamily` / `fontColor` | number / string                       |                                                       |
-|      | `bold` / `italic` / `underline`         | boolean                               | 拆成三个布尔，不用 draw.io 的位掩码                                |
-|      | `align` / `verticalAlign`               | string                                | 框内对齐                                                  |
-|      | `labelPosition`                         | string                                | 标签贴外侧（`top` / `bottom` / `left` / `right` / `center`） |
-|      | `whiteSpace`                            | `'wrap' | 'nowrap'`                   |                                                       |
-|      | `overflow`                              | `'visible' | 'hidden' | 'ellipsis'`   |                                                       |
-| 布局   | `spacing`                               | number                                | 内边距                                                   |
-|      | `container`                             | boolean                               | 可容纳子节点                                                |
-|      | `startSize`                             | number                                | 泳道头高度                                                 |
-| 行为   | `connectable` / `resizable` / `movable` | boolean                               | 缺省 true，受全局模式二次约束                                     |
-|      | `floating`                              | boolean                               | 是否启用浮动连接（见第 4 节）                                      |
+| 分类   | key                                     | 适用                         | 说明                                                    |
+| ---- | --------------------------------------- | -------------------------- | ----------------------------------------------------- |
+| 角色   | （字段 `edge`，非 style）                    | cell                       | `false`=vertex，`true`=连线                               |
+| 形状   | `shape`                                 | vertex                     | 形状注册表键名，缺省 `roundRect`                                |
+|      | `aspect`                                | vertex                     | `'variable' \| 'fixed'`                               |
+|      | `arcSize`                               | vertex                     | 圆角半径（px）                                              |
+|      | `rotation` / `flipH` / `flipV`          | vertex                     | 旋转与翻转                                                 |
+| 填充描边 | `fillColor`                             | vertex                     | `none` / token / `#RRGGBB`                            |
+|      | `strokeColor` / `strokeWidth`           | both                       |                                                       |
+|      | `strokeStyle` / `dashed` / `dashPattern`| both                       | 边另支持 `dotted`                                         |
+|      | `opacity` / `shadow`                    | both / vertex              | edge 的 opacity 为 0–1                                  |
+| 连线   | `edgeStyle`                             | edge                       | `sharp` / `rounded` / `curved`                        |
+|      | `startArrow` / `endArrow`               | edge                       |                                                       |
+|      | `startSize` / `endSize` / `*Spacing`    | edge（`startSize` 亦用于泳道头） |                                                       |
+| 文本   | `fontSize` / `fontFamily` / `fontColor` | vertex（边标签暂简）             |                                                       |
+|      | `bold` / `italic` / `underline`         | vertex                     |                                                       |
+|      | `align` / `verticalAlign`               | vertex                     |                                                       |
+| 布局   | `container` / `childLayout` / `startSize` | vertex                   | 容器与泳道                                                 |
+| 行为   | `connectable` / `resizable` / `movable` | vertex                     | 缺省 true                                               |
 
 
 **颜色取值优先语义 token**（`accent` / `line-strong` / `surface-2`，见 `doc-plan/02-ui-design.md`），而非硬编码十六进制。这样后续换主题时用户创建的节点跟着变，不会在深色主题上留一片刺眼的浅色卡片。仅当用户在格式面板显式取色时才写入十六进制。
@@ -260,7 +272,7 @@ draw.io 的教训（调研 5.2 节）：**非矩形外形必须配对正确的 p
 
 React Flow 的 `<Handle>` 是绝对定位的 DOM 元素，边的端点就是 Handle 的中心。它天然只能做「固定端口」，做不到「按目标方向动态贴合轮廓」。两条路径，按形状复杂度分别采用。
 
-### 4.2 路径一：固定端口（第一期，覆盖大多数场景）
+### 4.2 路径一：固定端口（hover 钉点，精确挂接）
 
 ```ts
 export interface PortConstraint {
@@ -307,17 +319,18 @@ const FOUR_WAY: PortConstraint[] = [
 
 **端口显隐**：默认隐藏，节点 hover 或连线拖拽进行中时显示（draw.io 的绿色固定连接点交互）。浏览模式下永不显示。
 
-### 4.3 路径二：浮动连接（第二期，解决轮廓贴合）
+### 4.3 路径二：浮动连接（主路径，轮廓贴合）
 
-对 `style.floating = true` 的节点启用：
+默认新建连线走浮动；仅当松开落在**可见固定端口**上才写入 `sourceHandle` / `targetHandle`。
 
-1. 节点渲染一个覆盖全域的 Handle（`type="source"`，透明、`pointer-events` 仅在 hover 时开启），使得从形状任意位置都能拖出连线。
-2. 配套自定义 edge。edge 内用 `useInternalNode(id)` 拿到两端的 `internals.positionAbsolute` 与 `measured` 尺寸，各自调用对端 shape 的 `perimeter` 求交点，再交给 `getBezierPath` / `getSmoothStepPath`。
+1. 节点渲染覆盖全域的透明 Handle（`id=__float`，source + target），可从形状任意位置拖出连线；固定端口仍作 hover 钉点。
+2. 自定义 `mind` edge：用节点绝对 bounds + shape `perimeter` 求两端落点；可选 `data.sourceFloat` / `data.targetFloat`（相对 0–1）钉在某侧后再投影轮廓；`data.waypoints` 存画布绝对坐标航点，拖中段可插入/移动。
+3. 连接预览线吸附附近节点轮廓（`connectionRadius`）；`onConnectEnd` 在未命中 Handle 时仍可完成浮动连接。
 
 ```ts
 export type PerimeterFn = (
   bounds: Rect,          // 节点绝对包围盒
-  towards: XYPosition,   // 对端参考点（通常是对端中心）
+  towards: XYPosition,   // 对端参考点（通常是对端中心或航点）
   style: StyleDict,
 ) => XYPosition;         // 轮廓上的落点
 ```
@@ -328,7 +341,7 @@ export type PerimeterFn = (
 - `ellipsePerimeter`——射线与椭圆参数方程求交
 - `rhombusPerimeter`——射线与四条斜边求交
 
-**取舍**：浮动连接让菱形、椭圆的连线不穿帮，代价是边必须自定义组件、每帧参与计算，且边端点不再是稳定的端口 id（`sourceHandle` 为空）。因此**两种模式共存**：形状可声明默认模式，用户也可在格式面板切换。规则约定为——只要边的 `sourceHandle` / `targetHandle` 有值就走固定端口，否则走浮动计算。这条规则让两种模式在同一张图里混用不冲突。
+**取舍**：浮动连接让菱形、椭圆的连线贴合可见轮廓；固定端口保留精确钉点。规则约定——只要边的 `sourceHandle` / `targetHandle` 有真实端口 id 就走固定端口，否则走浮动（含 float 钉点或缺省动态 perimeter）。两种模式在同一张图里可混用，端点拖拽可改挂。
 
 ### 4.4 旋转与端口
 
@@ -955,7 +968,7 @@ cell 序列化为 JSON 放进剪贴板（`text/plain` 存人类可读摘要，�
 | 期   | 目标        | 内容                                                                                                            |
 | --- | --------- | ------------------------------------------------------------------------------------------------------------- |
 | 一   | 模型落地，能力对齐 | 统一 cell 模型；内置几何形状（8 种）；固定端口（四向）；形状库面板；格式面板基础项（填充/描边/字体）；**指向全链路**（两类数据、角标、双 Tab 选择器、跳转与开链、协议白名单、失败提示）         |
-| 二   | 表达力       | 扩展几何形状（note/document/cylinder/callout/subprocess）；浮动连接 + perimeter；**容器与分组**；**表格（容器 + tableCell 子节点）**；泳道；富文本标签 + sanitize；右键菜单；复制粘贴与格式刷；旋转 |
+| 二   | 表达力       | 扩展几何形状（note/document/cylinder/callout/subprocess）；**浮动连接 + perimeter + 航点**（现行主路径）；**容器与分组**；**表格（容器 + tableCell 子节点）**；泳道；富文本标签 + sanitize；右键菜单；复制粘贴与格式刷；旋转 |
 | 三   | 可扩展与规模    | Stencil JSON 解释器；用户自定义形状库（后端）；乐观锁 `rev`；自定义边样式与路由 |
 
 
@@ -1000,7 +1013,7 @@ cell 序列化为 JSON 放进剪贴板（`text/plain` 存人类可读摘要，�
 | style 载体    | JSON object                     | 存储层本就是 JSON；保留类型；利于 diff                               |
 | style 兼容    | 未知 key 忽略渲染但原样保留                | 弱类型模型长期演进的前提                                           |
 | 节点尺寸        | 显式几何 + NodeResizer              | 形状路径与端口坐标都依赖明确宽高                                       |
-| 连接点         | 固定端口为主，浮动连接为辅                   | 固定端口简单稳定；浮动解决非矩形穿帮                                     |
+| 连接点         | 浮动 + perimeter 为主，固定端口可混用钉点   | 默认贴轮廓；hover 钉到端口时持久 handle；航点改道 |
 | 指向基数        | 单向、最多一个                         | 无反向边、无级联、无双向一致性维护                                      |
 | 内部指向 / 外部链接 | 同一 `ref` 字段上的判别联合               | 互斥由结构保证而非校验规则；渲染与跳转都是穷尽 switch，可扩展第三类                  |
 | 指向目标校验      | 不校验，点击时报错                       | 后端零改动：无索引表、无跨图查询、无级联                                   |

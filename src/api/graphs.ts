@@ -7,6 +7,8 @@ import type {
 import type { Graph, GraphMeta, MindEdge, MindNode } from '../types';
 import type { Viewport } from '@xyflow/react';
 import { getShape } from '../flow/shapes';
+import { graphForPersist, normalizeGraph } from '../flow/cellModel';
+import { isEdgeAnchorNode } from '../flow/edgeAnchor';
 
 /** 与 doc-plan/07-graph-api.md 对齐 */
 const BASE = '/api/v1/struct-mind/graphs';
@@ -54,26 +56,39 @@ export function metaFromVO(vo: GraphMetaVO): GraphMeta {
 
 export function graphFromVO(vo: GraphVO): Graph {
   const meta = metaFromVO(vo);
-  return {
+  const content = vo.content as {
+    nodes?: unknown[];
+    edges?: MindEdge[];
+    cells?: Graph['cells'];
+    cellModel?: 1;
+    viewport?: Viewport;
+  };
+  return normalizeGraph({
     ...meta,
     loaded: true,
-    nodes: (vo.content.nodes ?? []).map(normalizeNode),
-    edges: (vo.content.edges ?? []) as MindEdge[],
-    viewport: vo.content.viewport as Viewport | undefined,
-  };
+    cells: content.cells ?? [],
+    cellModel: content.cellModel,
+    nodes: (content.nodes ?? []).map(normalizeNode),
+    edges: (content.edges ?? []) as MindEdge[],
+    viewport: content.viewport,
+  });
 }
 
 export function graphToSaveBody(graph: Graph) {
+  const g = graphForPersist(graph);
   return {
-    graphId: graph.id,
-    atlasId: atlasIdBody(graph.atlasId),
-    name: graph.name,
-    parentGraphId: graph.parentGraphId,
-    rev: graph.rev ?? 0,
+    graphId: g.id,
+    atlasId: atlasIdBody(g.atlasId),
+    name: g.name,
+    parentGraphId: g.parentGraphId,
+    rev: g.rev ?? 0,
     content: {
-      nodes: graph.nodes,
-      edges: graph.edges,
-      viewport: graph.viewport,
+      cellModel: 1 as const,
+      cells: g.cells,
+      // 兼容旧读端：不含合成锚点
+      nodes: g.nodes.filter((n) => !isEdgeAnchorNode(n)),
+      edges: g.edges,
+      viewport: g.viewport,
     },
   };
 }

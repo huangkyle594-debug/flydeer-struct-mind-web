@@ -31,7 +31,7 @@ export default function DeleteConfirmModal() {
       </p>
       {dirtyCount > 0 && (
         <p className="mt-2 text-xs text-danger">
-          其中有 {dirtyCount} 张图尚未保存到后端，删除后本地草稿也会一并清除。
+          其中有 {dirtyCount} 张图尚未保存到后端，删除后将无法恢复这些未保存编辑。
         </p>
       )}
       {pendingDelete.graphIds.length > 1 && (

@@ -22,8 +22,8 @@ export default function CloseConfirmModal() {
     if (intent === 'leave') navigate('/');
   }
 
-  function handleDiscard() {
-    confirmCloseDiscard();
+  async function handleDiscard() {
+    await confirmCloseDiscard();
     if (intent === 'leave') navigate('/');
   }
 
@@ -40,7 +40,9 @@ export default function CloseConfirmModal() {
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-fg-faint">选择「不保存」不会丢失本地草稿，仅不推送到后端。</p>
+      <p className="mt-2 text-xs text-fg-faint">
+        「不保存」将丢弃本次未推送的编辑，恢复为上次保存（或加载）时的内容。
+      </p>
 
       <div className="mt-4 flex justify-end gap-2">
         <button
@@ -51,7 +53,7 @@ export default function CloseConfirmModal() {
           取消
         </button>
         <button
-          onClick={handleDiscard}
+          onClick={() => void handleDiscard()}
           disabled={saving}
           className="rounded-md border border-line-strong px-3.5 py-2 text-sm text-fg hover:bg-surface-3 disabled:opacity-40"
         >
